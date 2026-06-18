@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec — 游戏包名爬虫系统 v2.0 单文件打包 (FastAPI + Vue3 + Chromium)."""
+"""PyInstaller spec — 游戏包名爬虫系统 v3.8 单文件打包 (FastAPI + Vue3 + Chromium)."""
 
 import os
 import sys
@@ -219,7 +219,7 @@ exe = EXE(
     a.zipfiles,
     a.datas,
     [],
-    name="游戏包名爬虫系统_v3.7",
+    name="游戏包名爬虫系统_v3.8",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

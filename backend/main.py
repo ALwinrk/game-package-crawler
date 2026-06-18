@@ -106,6 +106,8 @@ async def lifespan(app: FastAPI):
             await mgr.start()
             browser_ready.set()
             logger.info("Playwright 浏览器就绪")
+        except asyncio.CancelledError:
+            raise  # 重新抛出, 让外层 asyncio.gather(return_exceptions=True) 处理
         except Exception as e:
             logger.warning("浏览器初始化失败 (慢速源不可用): {}", e)
             browser_failed.set()
@@ -159,7 +161,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="游戏包名爬虫系统",
     description="Android APK 版本排查工具 — 后端 API",
-    version="3.4.0",
+    version="3.8.0",
     lifespan=lifespan,
 )
 
@@ -220,6 +222,11 @@ if FRONTEND_DIST.exists():
 
 if __name__ == "__main__":
     import uvicorn
+
+    # v3.8: 确保工作目录为项目根 (与 launcher.py 行为一致)
+    project_root = Path(__file__).parent.parent
+    os.chdir(project_root)
+
     setup_console_handler()
     uvicorn.run(
         "backend.main:app",

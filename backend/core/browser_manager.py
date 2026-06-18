@@ -38,11 +38,23 @@ class BrowserManager:
 
         v3.3: 分步捕获异常, 区分驱动层 vs 浏览器层故障,
         浏览器启动失败时正确清理驱动进程, 防止 EPIPE 噪声.
+
+        v3.8: 启动前清理残留 SingletonLock (上次 os._exit 硬杀遗留).
         """
         async with self._lock:
             if self._started:
                 return True
             try:
+                # v3.8: 清理残留锁文件 (硬杀进程后 Chromium 遗留, 阻止下次启动)
+                import glob as _glob
+                lock_pattern = os.path.join("./data/browser_profile", "SingletonLock")
+                for lock_file in _glob.glob(lock_pattern):
+                    try:
+                        os.remove(lock_file)
+                        logger.debug("已清理残留浏览器锁: {}", lock_file)
+                    except OSError:
+                        pass
+
                 from patchright.async_api import async_playwright
                 from backend.core.http_client import get_chromium_executable
 

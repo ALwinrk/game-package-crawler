@@ -84,7 +84,6 @@ def main():
                     print(f"[启动] Chromium 已复制: {local_chromium}")
                 except OSError as e:
                     print(f"[警告] 复制 Chromium 失败: {e}, 将使用临时目录")
-            os.environ['_CHROMIUM_CHECKED'] = '1'
 
         # 复制预置 config.json (如果目标位置不存在)
         bundle_config = bundle_dir / "config.json"
@@ -101,6 +100,15 @@ def main():
             Path(f"./{subdir}").mkdir(parents=True, exist_ok=True)
         except OSError as e:
             print(f"[警告] 创建目录 ./{subdir} 失败: {e}")
+
+    # v3.8: 清理残留浏览器锁文件 (上次 os._exit 硬杀后 Chromium 遗留)
+    singleton_lock = Path("./data/browser_profile/SingletonLock")
+    if singleton_lock.exists():
+        try:
+            singleton_lock.unlink()
+            print("[启动] 已清理残留浏览器锁文件")
+        except OSError as e:
+            print(f"[警告] 清理浏览器锁文件失败: {e}")
 
     host = "127.0.0.1"
     port = 8000
@@ -160,7 +168,7 @@ def main():
     # v3.0: 注册强制退出处理器
     _setup_exit_handler()
 
-    print(f"游戏包名爬虫系统 v3.7")
+    print(f"游戏包名爬虫系统 v3.8")
     print(f"启动服务: http://{host}:{port}")
     print(f"工作目录: {os.getcwd()}")
     print("-" * 50)
