@@ -1,10 +1,8 @@
 # 游戏包名排查系统 v4.0.0
 
-[本版更新](RELEASE-v4.0.0.md)
+[正式发布页](https://github.com/ALwinrk/game-package-crawler/releases/tag/v4.0.0) · [本版更新](RELEASE-v4.0.0.md) · [版本总历史](版本总历史.md) · [使用说明](使用说明.md)
 
-请先阅读 [使用说明](使用说明.md)。Windows 解压后运行 start_windows.bat。下方保留历史说明。
-
-# 游戏包名爬虫系统 v3.8
+**v4.0.0 更新亮点**　启动即采集，APKPure 双站去重，APKVision 适配新版页面，APKCombo 支持导入 HTML。面板按栏目显示采集结果与失败原因。APKCombo 自动访问仍可能受限。
 
 Android APK 版本排查工具 — FastAPI + Vue 3 前后端分离架构。支持 6 大站点/数据源并发查询、实时更新游戏面板（APKPure/APKCombo/APKVision）、版本对比、内置异步下载（断点续传+重试+架构识别）、Excel 批量处理、记忆化输入、动态系统公告。
 
@@ -118,7 +116,7 @@ python backend/main.py
 
 浏览器访问: http://127.0.0.1:8000
 
-首次启动面板无数据，需手动点击「🔄 全量刷新」开始爬取。之后每小时自动增量更新。
+启动后立即采集。新安装默认每轮完成后等待 15 分钟再增量更新，已有配置继续生效。
 
 ### 5. API 文档
 
@@ -209,10 +207,10 @@ python backend/main.py
   "retry_delay": 1.0,
   "request_timeout": 10.0,
   "stealth_timeout": 30.0,
-  "proxy": "http://127.0.0.1:7897",
+  "proxy": "",
   "enabled_sites": ["google_play", "apkpure", "apkcombo", "apkmirror", "apkvision"],
   "google_play_cookie_path": "",
-  "update_check_interval": 1800,
+  "update_check_interval": 900,
   "daily_updates_pages": 3,
   "daily_updates_limit": 100,
   "frontend_poll_interval": 300,
@@ -242,10 +240,10 @@ python backend/main.py
 | `retry_delay` | float | 1.0 | ✅ | 重试间隔 (秒) |
 | `request_timeout` | float | 10.0 | ✅ | HTTP 请求超时 (秒) |
 | `stealth_timeout` | float | 30.0 | ✅ | StealthySession 浏览器超时 (秒), v3.5 降低 |
-| `proxy` | str | `http://127.0.0.1:7897` | ✅ | HTTP/HTTPS 代理地址 |
+| `proxy` | str | 空 | ✅ | HTTP/HTTPS 代理地址 |
 | `enabled_sites` | list | 5 站点全部启用 | ✅ | 启用的爬虫站点 |
 | `google_play_cookie_path` | str | `""` | ❌ | Google Play Cookie 文件路径，需重启生效 |
-| `update_check_interval` | int | 1800 | ✅ | 定时抓取间隔 (30分钟) |
+| `update_check_interval` | int | 900 | ✅ | 定时抓取间隔 (15分钟) |
 | `daily_updates_pages` | int | 3 | ✅ | 每个源抓取页数 |
 | `daily_updates_limit` | int | 100 | ✅ | API 默认返回条数 |
 | `frontend_poll_interval` | int | 300 | ✅ | 前端轮询间隔 (5分钟) |
@@ -319,6 +317,7 @@ build_exe.bat
 
 | 版本 | 主要变更 |
 |------|----------|
+| [v4.0.0](RELEASE-v4.0.0.md) | 2026-12-22 · 重构三站采集，增加分站状态、双站去重和 HTML 导入，修复 SQLite 失败记录，支持 Windows 自动构建与自检 |
 | v3.8 | 修复 APKPure version_code 串数据（BS4 按元素语义提取 + 推广过滤）、前端竞态条件（AbortController）、force 缓存绕过、package 一致性校验 |
 | v3.7 | 数据源选择器、启动优化、增量提速、APKCombo 日期多格式解析、关键词黑名单扩展 |
 | v3.6 | APKPure 关键词过滤、whats_new 修复、全宽面板、动态公告 |
