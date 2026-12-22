@@ -1,4 +1,4 @@
-"""游戏包名爬虫系统 v4.0.2 — 桌面启动器 (快速启动/关闭).
+"""游戏包名爬虫系统 v4.0.3 — 桌面启动器 (快速启动/关闭).
 
 双击运行: 启动后端服务 → 打开浏览器 → 等待退出 → 清理.
 """
@@ -151,7 +151,7 @@ def main():
     # v3.0: 注册强制退出处理器
     _setup_exit_handler()
 
-    print(f"游戏包名爬虫系统 v4.0.2")
+    print(f"游戏包名爬虫系统 v4.0.3")
     print(f"启动服务: http://{host}:{port}")
     print(f"工作目录: {os.getcwd()}")
     print("-" * 50)
@@ -179,10 +179,34 @@ if __name__ == "__main__":
     if "--self-test" in sys.argv:
         from backend.main import app
         from backend.cron.update_tracker import _parse_apkcombo_html
-        assert app.version == "4.0.2"
+        assert app.version == "4.0.3"
         assert (get_bundle_dir() / "frontend/dist/index.html").is_file()
         assert _parse_apkcombo_html('<a href="/zh/demo/org.demo.game/">Demo</a>')[0]["package_name"] == "org.demo.game"
-        print("SELFTEST_OK_4.0.2")
+        if "--check-combo" in sys.argv:
+            import asyncio
+            from backend.core.browser_manager import get_browser_manager
+            from backend.core.combo import render,parse_detail
+            async def check_combo():
+                manager=get_browser_manager()
+                if not await manager.start():
+                    raise RuntimeError("Bundled Chromium startup failed")
+                try:
+                    url="https://apkcombo.com/zh/category/game/latest-updates/"
+                    try:
+                        _,html=await render(url,"list")
+                        rows=_parse_apkcombo_html(html)
+                        print("COMBO_LIST",len(rows),"WITH_VERSION",sum(bool(r["version_name"]) for r in rows))
+                        if rows:
+                            row=rows[0]
+                            final,detail=await render(row["detail_url"],"detail")
+                            version,code,_=parse_detail(final,detail,row["package_name"])
+                            print("COMBO_DETAIL",row["package_name"],version,code)
+                    except (OSError,ValueError,RuntimeError) as exc:
+                        print("COMBO_LIVE_UNAVAILABLE",ascii(str(exc))[:240])
+                finally:
+                    await manager.stop()
+            asyncio.run(check_combo())
+        print("SELFTEST_OK_4.0.3")
         sys.exit(0)
     try:
         main()

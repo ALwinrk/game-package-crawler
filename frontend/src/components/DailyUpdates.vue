@@ -118,6 +118,12 @@
                       </div>
                     </template>
                   </el-table-column>
+                  <el-table-column label="版本" :width="fullWidth ? 120 : 94" show-overflow-tooltip>
+                    <template #default="{ row }">
+                      <span class="version-text">{{ row.version_name || '未取得' }}</span>
+                      <small v-if="row.version_code"> ({{ row.version_code }})</small>
+                    </template>
+                  </el-table-column>
                   <el-table-column label="更新" :width="fullWidth ? 105 : 95">
                     <template #default="{ row }">
                       <span class="update-time">{{ row.updated_at }}</span>
@@ -143,6 +149,12 @@
                         <span v-else class="game-name">{{ row.app_name }}</span>
                         <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
                       </div>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="版本" :width="fullWidth ? 120 : 94" show-overflow-tooltip>
+                    <template #default="{ row }">
+                      <span class="version-text">{{ row.version_name || '未取得' }}</span>
+                      <small v-if="row.version_code"> ({{ row.version_code }})</small>
                     </template>
                   </el-table-column>
                   <el-table-column label="更新" :width="fullWidth ? 105 : 95">
@@ -248,6 +260,7 @@ interface GameItem {
   detail_url: string
   package_name: string
   download_count: string
+  version_code?: string
   version_name: string
   updated_at: string
 }

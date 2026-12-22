@@ -52,6 +52,14 @@ async def test_proxy():
     from backend.core.network import display
     from backend.core.http_client import http_get
     async def check(name,url):
+        if name=="APKCombo":
+            from backend.core.combo import render
+            from backend.core.catalog import listings
+            try:
+                _,html=await render(url,"list")
+                return name,"Chromium 页面正常" if listings(html,"combo") else "Chromium 未找到卡片"
+            except Exception as exc:
+                return name,str(exc)[:100]
         status,html = await http_get(url)
         if status==200 and len(html)>500:
             return name,"HTTP 200"
@@ -63,7 +71,7 @@ async def test_proxy():
         "APKVision":"https://apkvision.org/games/",
         "APKMirror":"https://www.apkmirror.com/"
     }.items()))
-    return {"ok":all(v=="HTTP 200" for _,v in checks),"checks":dict(checks),"route":display("https://apkpure.net/")}
+    return {"ok":all(v in ("HTTP 200","Chromium 页面正常") for _,v in checks),"checks":dict(checks),"route":display("https://apkpure.net/")}
 
 
 # ── 爬取 ───────────────────────────────────────────────────
@@ -653,7 +661,7 @@ async def daily_updates(
             src_limit = _display_limits.get(src, limit)
             sql = (
                 "SELECT app_name, icon_url, detail_url, package_name, "
-                "download_count, version_name, updated_at "
+                "download_count, version_name, version_code, updated_at "
                 "FROM daily_updates WHERE source = ? "
                 "ORDER BY COALESCE(updated_at, date(fetched_at)) DESC, id DESC LIMIT ?"
             )
@@ -666,6 +674,7 @@ async def daily_updates(
                     "package_name": "" if r["package_name"].startswith("@") else r["package_name"],
                     "download_count": r["download_count"] or "",
                     "version_name": r["version_name"] or "",
+                    "version_code": r["version_code"] or "",
                     "updated_at": r["updated_at"] or "日期未知",
                 }
                 for r in rows

@@ -10,10 +10,14 @@ if errorlevel 1 (
 )
 if errorlevel 1 goto fail
 :deps
-if exist ".venv\ready-v4" goto run
+if exist ".venv\ready-v403" goto run
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto fail
-echo installed >".venv\ready-v4"
+if not exist "chromium\chrome.exe" if not exist "chromium\chrome-headless-shell.exe" (
+  ".venv\Scripts\python.exe" -m playwright install chromium
+  if errorlevel 1 goto fail
+)
+echo installed >".venv\ready-v403"
 :run
 ".venv\Scripts\python.exe" launcher.py
 if errorlevel 1 goto fail

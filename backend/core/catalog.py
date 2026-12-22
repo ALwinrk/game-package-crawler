@@ -110,6 +110,23 @@ def listings(html, site):
         )
         if not version:
             version = label(card.select_one(".info-sdk")).split(" by ")[0]
+        if site == "combo":
+            ver_el = card.select_one('[itemprop="softwareVersion"],[data-version-name]')
+            if ver_el:
+                version = (
+                    ver_el.get("content") or ver_el.get("data-version-name") or version
+                )
+            match = re.search(
+                r"(?:^|\s)v?(\d+(?:\.\d+)*[a-zA-Z0-9.+_-]*)\s+(?:XAPK|APK|APKS)\b",
+                label(card),
+                re.I,
+            )
+            if match and not version:
+                version = match[1]
+            if match and name == label(card):
+                name = name[: match.start()].strip()
+            if not name:
+                continue
         key = pkg or url
         if key in rows and (rows[key]["icon_url"] or not icon):
             continue

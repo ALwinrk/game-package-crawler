@@ -80,7 +80,7 @@ async def lifespan(app: FastAPI):
     )
     logger = get_logger()
     logger.info("=" * 60)
-    logger.info("游戏包名爬虫系统 v4.0.2 启动中...")
+    logger.info("游戏包名爬虫系统 v4.0.3 启动中...")
     logger.info("=" * 60)
 
     # 数据库 (同步, 极快)
@@ -104,7 +104,8 @@ async def lifespan(app: FastAPI):
         try:
             from backend.core.browser_manager import get_browser_manager
             mgr = get_browser_manager()
-            await mgr.start()
+            if not await mgr.start():
+                raise RuntimeError("Chromium 初始化失败")
             browser_ready.set()
             logger.info("Playwright 浏览器就绪")
         except asyncio.CancelledError:
@@ -153,6 +154,8 @@ async def lifespan(app: FastAPI):
     except asyncio.TimeoutError:
         pass
     await asyncio.gather(browser_task, update_task, return_exceptions=True)
+    from backend.core.browser_manager import get_browser_manager
+    await get_browser_manager().stop()
     close_db()
     logger.info("系统已关闭")
 
@@ -162,7 +165,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="游戏包名爬虫系统",
     description="Android APK 版本排查工具 — 后端 API",
-    version="4.0.2",
+    version="4.0.3",
     lifespan=lifespan,
 )
 

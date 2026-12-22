@@ -102,7 +102,7 @@ async def _fetch_scrapers(
                     if (
                         result.ok
                         or attempt == settings.retry_times
-                        or any(x in (result.error or "") for x in ("403", "429", "404"))
+                        or any(x in (result.error or "") for x in ("403", "429", "404", "验证页面", "ERR_CERT_", "Chromium 未能启动"))
                     ):
                         return result
                     logger.debug(

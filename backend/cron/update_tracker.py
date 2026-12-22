@@ -209,6 +209,7 @@ def _parse_apkcombo_html(html):
 
 def panel_proxy(url, configured):
     from backend.core.network import select
+
     return select(url, configured)[0]
 
 
@@ -263,6 +264,13 @@ def _read(url):
 
 
 async def _fetch_page(url):
+    if urlparse(url).hostname == "apkcombo.com":
+        from backend.core.combo import render
+
+        final, html = await render(url, "list")
+        if urlparse(final).path.rstrip("/") != urlparse(url).path.rstrip("/"):
+            raise ValueError("APKCombo 未返回请求的列表")
+        return html
     return await asyncio.to_thread(_read, url)
 
 
@@ -279,7 +287,18 @@ async def fetch_listing(url):
 
 async def enrich(row, site):
     async with _DETAIL_SEMAPHORE:
-        html = await _fetch_page(row["detail_url"])
+        if site == "combo":
+            from backend.core.combo import render, parse_detail
+
+            final, html = await render(row["detail_url"], "detail")
+            version, code, name = parse_detail(final, html, row["package_name"])
+            if version:
+                row["version_name"] = version
+                row["version_code"] = code or ""
+            if name:
+                row["app_name"] = name
+        else:
+            html = await _fetch_page(row["detail_url"])
         soup = BeautifulSoup(html, "html.parser")
         meta = metadata(soup)
         if site == "vision":
@@ -388,7 +407,11 @@ async def collect(source, stats, full_refresh=False):
             and (not r["updated_at"] or r["updated_at"] == cached[2])
         ):
             r["package_name"], _, r["updated_at"] = cached
-        elif site == "vision" or not r["updated_at"]:
+        elif (
+            site == "vision"
+            or (site == "combo" and not r["version_name"])
+            or (site != "combo" and not r["updated_at"])
+        ):
             targets.append(r)
     results = await asyncio.gather(
         *(enrich(r, site) for r in targets), return_exceptions=True
@@ -396,6 +419,10 @@ async def collect(source, stats, full_refresh=False):
     failed = [e for e in results if isinstance(e, Exception)]
     if failed:
         errors.append(f"{len(failed)} 个详情未取得，{str(failed[0])[:75]}")
+    if site == "combo":
+        missing = sum(not r["version_name"] for r in rows.values())
+        if missing and not failed:
+            errors.append(f"{missing} 款未取得版本，保留已有记录")
     if site == "vision":
         conn = get_connection()
         try:
@@ -474,11 +501,18 @@ async def save_incremental(source: str, items: list[dict]) -> None:
                     )
                 if not item.get("updated_at") or not item.get("version_name"):
                     previous = conn.execute(
-                        "SELECT updated_at,version_name FROM daily_updates WHERE source=? AND package_name=?",
+                        "SELECT updated_at,version_name,version_code FROM daily_updates WHERE source=? AND package_name=?",
                         (source, item["package_name"]),
                     ).fetchone()
                     if previous:
                         item["updated_at"] = item.get("updated_at") or previous[0]
+                        if (
+                            not item.get("version_name")
+                            or item.get("version_name") == previous[1]
+                        ):
+                            item["version_code"] = (
+                                item.get("version_code") or previous[2]
+                            )
                         item["version_name"] = item.get("version_name") or previous[1]
                 conn.execute(
                     """INSERT OR REPLACE INTO daily_updates
@@ -493,7 +527,7 @@ async def save_incremental(source: str, items: list[dict]) -> None:
                         item["package_name"],
                         item.get("download_count", ""),
                         item.get("version_name", ""),
-                        "",
+                        item.get("version_code", ""),
                         item["updated_at"],
                     ),
                 )
@@ -552,7 +586,7 @@ async def save_updates(source: str, items: list[dict]) -> None:
                         item["package_name"],
                         item.get("download_count", ""),
                         item.get("version_name", ""),
-                        "",
+                        item.get("version_code", ""),
                         item["updated_at"],
                     ),
                 )

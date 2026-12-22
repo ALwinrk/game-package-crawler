@@ -1,65 +1,55 @@
-"""APKCombo 爬虫 — /api/app 302 重定向 → 详情页版本提取.
-
-复用 gvc/sources.py:check_apkcombo() 的核心逻辑.
-"""
+"""APKCombo Chromium 搜索与详情核验。"""
 
 from __future__ import annotations
-
 import re as _re
 from html import unescape
-
-from backend.core.http_client import http_get, is_cloudflare_block
-from backend.core.catalog import cached_link, exact_link, PACKAGE
-from backend.core.parser import extract_both
-from backend.logging_setup import get_logger
+from backend.core.combo import render, parse_detail
+from backend.core.catalog import (
+    cached_link,
+    exact_link,
+    PACKAGE,
+    detail_link,
+    package_from_url,
+)
 from backend.models.schemas import ApkInfo
 from backend.scrapers.base import BaseScraper
-
-logger = get_logger()
 
 
 class ApkcomboScraper(BaseScraper):
     name = "APKCombo"
 
-    async def fetch(self, package: str) -> ApkInfo:
+    async def fetch(self, package):
         if not PACKAGE.fullmatch(package):
             return ApkInfo(self.name, package, error="包名格式错误")
-        base = "https://apkcombo.com"
         cached = cached_link("combo", package)
-        urls = [
-            cached,
-            f"{base}/api/app/{package}",
-            f"{base}/zh/{package}",
-            f"{base}/search?q={package}",
-        ]
-        error = "未找到匹配版本"
-        for url in urls:
-            if not url:
-                continue
-            status, html = await http_get(url)
-            if status != 200 or is_cloudflare_block(html):
-                if status in (403,429):
-                    return ApkInfo(self.name, package, error=f"HTTP {status} 访问受限")
-                error = f"请求失败 HTTP {status}" if status else html[:64]
-                continue
-            if "/search?" in url:
-                url = exact_link(html, "combo", package)
-                if not url:
-                    continue
-                status, html = await http_get(url)
-                if status != 200 or is_cloudflare_block(html):
-                    continue
-            version, code = extract_both(html, package)
-            if version:
-                return ApkInfo(
-                    self.name,
-                    package,
-                    version=version,
-                    version_code=code,
-                    detail_url=url if "/api/" not in url else f"{base}/zh/{package}",
-                    app_name=self._extract_app_name(html),
-                    whats_new=self._extract_whats_new(html),
-                )
+        candidates = [cached] if cached else []
+        candidates.append(f"https://apkcombo.com/search?q={package}")
+        error = "APKCombo 搜索没有匹配完整包名的详情链接"
+        for url in candidates:
+            try:
+                search = url != cached
+                final, html = await render(url, "search" if search else "detail")
+                if search and package_from_url(detail_link(final, "combo")) != package:
+                    target = exact_link(html, "combo", package)
+                    if not target:
+                        continue
+                    final, html = await render(target, "detail")
+                version, code, name = parse_detail(final, html, package)
+                if version:
+                    return ApkInfo(
+                        self.name,
+                        package,
+                        version=version,
+                        version_code=code,
+                        detail_url=detail_link(final, "combo"),
+                        app_name=name or self._extract_app_name(html),
+                        whats_new=self._extract_whats_new(html),
+                    )
+                error = "已匹配包名，但详情页未提供可确认版本"
+            except (ConnectionError, PermissionError, TimeoutError) as exc:
+                return ApkInfo(self.name, package, error=str(exc))
+            except (ValueError, RuntimeError) as exc:
+                error = str(exc)
         return ApkInfo(self.name, package, error=error)
 
     def _extract_app_name(self, html: str) -> str | None:

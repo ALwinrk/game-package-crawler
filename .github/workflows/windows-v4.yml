@@ -1,4 +1,4 @@
-name: Windows v4.0.2
+name: Windows v4.0.3
 on:
   push:
     branches: [main]
@@ -25,18 +25,22 @@ jobs:
       - run: npm run build
         working-directory: frontend
       - run: python -m pip install -r requirements.txt "pyinstaller>=6.10,<7"
-      - run: python -m pytest -q
       - run: python -m playwright install chromium
+      - name: Test panel and search using real Chromium
+        run: |
+          $env:TEST_CHROMIUM = python -c "from playwright.sync_api import sync_playwright; pw=sync_playwright().start(); print(pw.chromium.executable_path); pw.stop()"
+          if (!(Test-Path $env:TEST_CHROMIUM)) { throw "Chromium missing" }
+          python -m pytest -q
       - run: python -m PyInstaller --clean --noconfirm build.spec
       - name: Self-test Windows executable
         run: |
           $exe = (Get-Item 'dist/*.exe').FullName
-          if ((Get-Item $exe).VersionInfo.ProductVersion -ne '4.0.2') { throw "Version mismatch" }
-          & $exe --self-test
+          if ((Get-Item $exe).VersionInfo.ProductVersion -ne '4.0.3') { throw "Version mismatch" }
+          & $exe --self-test --check-combo
           if ($LASTEXITCODE -ne 0) { throw "Self-test failed" }
       - uses: actions/upload-artifact@v4
         with:
-          name: Windows-v4.0.2
+          name: Windows-v4.0.3
           path: dist/*.exe
           if-no-files-found: error
   release:
@@ -52,4 +56,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v4.0.2 || gh release create v4.0.2 --target "$GITHUB_SHA" --title '游戏包名排查系统 v4.0.2' --notes-file RELEASE-v4.0.2.md
+          gh release view v4.0.3 || gh release create v4.0.3 --target "$GITHUB_SHA" --title '游戏包名排查系统 v4.0.3' --notes-file RELEASE-v4.0.3.md
