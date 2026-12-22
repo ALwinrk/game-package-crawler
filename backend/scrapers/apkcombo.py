@@ -38,7 +38,9 @@ class ApkcomboScraper(BaseScraper):
                 continue
             status, html = await http_get(url)
             if status != 200 or is_cloudflare_block(html):
-                error = f"请求失败 HTTP {status}"
+                if status in (403,429):
+                    return ApkInfo(self.name, package, error=f"HTTP {status} 访问受限")
+                error = f"请求失败 HTTP {status}" if status else html[:64]
                 continue
             if "/search?" in url:
                 url = exact_link(html, "combo", package)

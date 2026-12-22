@@ -19,7 +19,7 @@
   "google_play_cookie_path": "",
   "log_level": "INFO",
   "log_retention_days": 30,
-  "request_timeout": 10.0,
+  "request_timeout": 30.0,
   "stealth_timeout": 30.0,
   "update_check_interval": 900,
   "daily_updates_pages": 3,

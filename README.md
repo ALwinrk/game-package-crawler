@@ -1,8 +1,8 @@
-# 游戏包名排查系统 v4.0.0
+# 游戏包名排查系统 v4.0.2
 
-[正式发布页](https://github.com/ALwinrk/game-package-crawler/releases/tag/v4.0.0) · [本版更新](RELEASE-v4.0.0.md) · [版本总历史](版本总历史.md) · [使用说明](使用说明.md)
+[正式发布页](https://github.com/ALwinrk/game-package-crawler/releases/tag/v4.0.2) · [本版更新](RELEASE-v4.0.2.md) · [版本总历史](版本总历史.md) · [使用说明](使用说明.md)
 
-**v4.0.0 更新亮点**　启动即采集，APKPure 双站去重，APKVision 适配新版页面，APKCombo 支持导入 HTML。面板按栏目显示采集结果与失败原因。APKCombo 自动访问仍可能受限。
+**v4.0.2**　Windows 系统代理自动读取，修复包名排查版本对比缓存，增加五站网络测试。保留手动代理优先级。
 
 Android APK 版本排查工具 — FastAPI + Vue 3 前后端分离架构。支持 6 大站点/数据源并发查询、实时更新游戏面板（APKPure/APKCombo/APKVision）、版本对比、内置异步下载（断点续传+重试+架构识别）、Excel 批量处理、记忆化输入、动态系统公告。
 
@@ -205,7 +205,7 @@ python backend/main.py
   "cache_ttl_seconds": 300,
   "retry_times": 2,
   "retry_delay": 1.0,
-  "request_timeout": 10.0,
+  "request_timeout": 30.0,
   "stealth_timeout": 30.0,
   "proxy": "",
   "enabled_sites": ["google_play", "apkpure", "apkcombo", "apkmirror", "apkvision"],
@@ -317,6 +317,7 @@ build_exe.bat
 
 | 版本 | 主要变更 |
 |------|----------|
+| [v4.0.2](RELEASE-v4.0.2.md) | 2026-12-22 · 自动读取系统代理、单包及批量查询修复、APKPure 列表导入、界面版本统一 |
 | [v4.0.0](RELEASE-v4.0.0.md) | 2026-12-22 · 重构三站采集，增加分站状态、双站去重和 HTML 导入，修复 SQLite 失败记录，支持 Windows 自动构建与自检 |
 | v3.8 | 修复 APKPure version_code 串数据（BS4 按元素语义提取 + 推广过滤）、前端竞态条件（AbortController）、force 缓存绕过、package 一致性校验 |
 | v3.7 | 数据源选择器、启动优化、增量提速、APKCombo 日期多格式解析、关键词黑名单扩展 |

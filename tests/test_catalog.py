@@ -128,3 +128,56 @@ async def test_pending(tempdb, monkeypatch):
     monkeypatch.setattr(t, "_fetch_page", real)
     await t.update_once(False, ["apkvision_updated"])
     assert t._load_existing_packages("apkvision_updated") == {"net.blur.game"}
+
+
+def test_windows_proxy(monkeypatch):
+    import urllib.request, sys
+
+    monkeypatch.setattr(urllib.request,"getproxies_registry",lambda:{},raising=False)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: False)
+    monkeypatch.setattr(
+        urllib.request, "getproxies", lambda: {"https": "http://localhost:7897"}
+    )
+    assert t.panel_proxy("https://apkpure.net", "") == "http://localhost:7897"
+    assert (
+        t.panel_proxy("https://apkpure.net", "http://localhost:9000")
+        == "http://localhost:9000"
+    )
+
+
+@pytest.mark.asyncio
+async def test_timeout_retry(monkeypatch):
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        t, "get_settings", lambda: SimpleNamespace(retry_times=1, retry_delay=1)
+    )
+    mock = AsyncMock(side_effect=[TimeoutError(), "list"])
+    monkeypatch.setattr(t, "_fetch_page", mock)
+    assert await t.fetch_listing("https://apkcombo.com/") == "list"
+    assert mock.await_count == 2
+    mock = AsyncMock(side_effect=PermissionError("403"))
+    monkeypatch.setattr(t, "_fetch_page", mock)
+    with pytest.raises(PermissionError):
+        await t.fetch_listing("https://apkpure.net/")
+    assert mock.await_count == 1
+
+
+def test_http_errors(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        t.requests,
+        "get",
+        lambda *a, **kw: SimpleNamespace(status_code=403, text="Forbidden"),
+    )
+    with pytest.raises(PermissionError, match="403"):
+        t._read("https://apkpure.net/")
+
+    def timeout(*a, **kw):
+        raise t.requests.exceptions.Timeout("timeout", 28)
+
+    monkeypatch.setattr(t.requests, "get", timeout)
+    with pytest.raises(TimeoutError, match="超时"):
+        t._read("https://apkcombo.com/")

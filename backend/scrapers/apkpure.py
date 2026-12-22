@@ -31,6 +31,8 @@ class ApkpureScraper(BaseScraper):
         for host in ("apkpure.net", "apkpure.com"):
             url = f"https://{host}/search?q={package}"
             status, html = await http_get(url)
+            if status in (403,429):
+                return ApkInfo(self.name, package, error=f"HTTP {status} 访问受限")
             if status != 200 or is_cloudflare_block(html):
                 continue
             link = self._extract_detail_url(html, package)

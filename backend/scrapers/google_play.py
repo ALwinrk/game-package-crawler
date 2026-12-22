@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -18,26 +16,6 @@ from backend.models.schemas import ApkInfo
 from backend.scrapers.base import BaseScraper
 
 logger = get_logger()
-
-# ── 代理注入（google-play-scraper 底层用 urllib）─────────────
-
-_proxy_setup_done = False
-_proxy_lock = threading.Lock()
-
-
-def _setup_urllib_proxy() -> None:
-    global _proxy_setup_done
-    if _proxy_setup_done:
-        return
-    with _proxy_lock:
-        if _proxy_setup_done:
-            return
-        _proxy_setup_done = True
-        settings = get_settings()
-        if not settings.proxy:
-            return
-        for env_key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]:
-            os.environ[env_key] = settings.proxy
 
 
 class GooglePlayScraper(BaseScraper):
@@ -52,23 +30,36 @@ class GooglePlayScraper(BaseScraper):
         v2.8.1: 修复 Cookie 传递问题 + 库异常时降级到 HTTP 解析.
         """
         try:
-            _setup_urllib_proxy()
             cookie_data = self._load_cookies()
 
             # 并行请求中文站 + 英文站
             info_cn, info_en = await asyncio.gather(
                 asyncio.to_thread(self._gp_fetch, package, cookie_data, "zh", "cn"),
                 asyncio.to_thread(self._gp_fetch, package, cookie_data, "en", "us"),
+                return_exceptions=True,
             )
+            if isinstance(info_cn, Exception) and isinstance(info_en, Exception):
+                raise info_en
+            if isinstance(info_cn, Exception):
+                info_cn = {}
+            if isinstance(info_en, Exception):
+                info_en = {}
 
             # 版本号优先中文站, 空则用英文站
-            version_cn = info_cn.get("version", "")
-            version_en = info_en.get("version", "")
-            version = version_cn if version_cn and version_cn.lower() not in ("varies with device", "varies") else version_en
+            version_cn = info_cn.get("version") or ""
+            version_en = info_en.get("version") or ""
+            version = (
+                version_cn
+                if version_cn
+                and version_cn.lower() not in ("varies with device", "varies")
+                else version_en
+            )
 
             # 提前提取 (错误路径也需要)
             title = info_cn.get("title", "") or info_en.get("title", "") or ""
-            whats_new_early = info_en.get("recentChanges") or info_cn.get("recentChanges") or ""
+            whats_new_early = (
+                info_en.get("recentChanges") or info_cn.get("recentChanges") or ""
+            )
 
             if not version or version.lower() in ("varies with device", "varies", ""):
                 return ApkInfo(
@@ -84,7 +75,9 @@ class GooglePlayScraper(BaseScraper):
             updated_ts = info_cn.get("updated") or info_en.get("updated")
             if updated_ts:
                 try:
-                    release_date = datetime.fromtimestamp(int(updated_ts)).strftime("%Y-%m-%d")
+                    release_date = datetime.fromtimestamp(int(updated_ts)).strftime(
+                        "%Y-%m-%d"
+                    )
                 except (ValueError, OSError):
                     release_date = str(updated_ts)
 
@@ -112,16 +105,32 @@ class GooglePlayScraper(BaseScraper):
                 err_msg = "Google Play unreachable (proxy needed)"
             return ApkInfo(source=self.name, package=package, error=err_msg)
 
-    def _gp_fetch(self, package: str, cookie_data: dict | None, lang: str = "en", country: str = "us"):
-        """同步执行 google-play-scraper 调用.
+    def _gp_fetch(
+        self,
+        package: str,
+        cookie_data: dict | None,
+        lang: str = "en",
+        country: str = "us",
+    ):
+        from google_play_scraper.features.app import Formats, parse_dom
+        from backend.core.network import proxy_for
+        from curl_cffi import requests
 
-        v2.8.1: 将 cookie_data 传递给 gp_app, 修复 Cookie 功能失效问题.
-        """
-        from google_play_scraper import app as gp_app
-        kwargs: dict = {"lang": lang, "country": country}
-        if cookie_data:
-            kwargs["cookie"] = cookie_data
-        return gp_app(package, **kwargs)
+        url = Formats.Detail.build(app_id=package, lang=lang, country=country)
+        for attempt in range(2):
+            resp = requests.get(
+                url,
+                proxy=proxy_for(url),
+                cookies=cookie_data if isinstance(cookie_data, dict) else None,
+                timeout=max(5, get_settings().request_timeout),
+                allow_redirects=False,
+            )
+            if resp.status_code == 404 and not attempt:
+                url = Formats.Detail.fallback_build(app_id=package, lang=lang)
+                continue
+            if resp.status_code != 200:
+                raise RuntimeError(f"Google Play HTTP {resp.status_code}")
+            return parse_dom(dom=resp.text, app_id=package, url=url)
 
     async def _fallback_http(self, package: str) -> ApkInfo:
         """v2.8.1: google-play-scraper 不可用时的 HTTP 降级.
@@ -144,11 +153,17 @@ class GooglePlayScraper(BaseScraper):
                         version_code=vcode,
                         detail_url=url,
                     )
-            return ApkInfo(source=self.name, package=package,
-                           error=f"Google Play unreachable (HTTP {status})")
+            return ApkInfo(
+                source=self.name,
+                package=package,
+                error=f"Google Play unreachable (HTTP {status})",
+            )
         except Exception as e:
-            return ApkInfo(source=self.name, package=package,
-                           error=f"Fallback failed: {type(e).__name__}")
+            return ApkInfo(
+                source=self.name,
+                package=package,
+                error=f"Fallback failed: {type(e).__name__}",
+            )
 
     def _load_cookies(self) -> dict | None:
         """从配置中的 cookie 文件加载."""

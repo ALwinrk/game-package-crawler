@@ -1,8 +1,4 @@
-"""HTTP 客户端 — 基于 Scrapling 的双层后端 + async 适配.
-
-复用 gvc/http_client.py 的核心逻辑，包装为 RequestHelper 类。
-同步的 Scrapling 调用通过 asyncio.to_thread() 适配为异步。
-"""
+"""HTTP 请求与动态渲染共用系统代理配置。"""
 
 from __future__ import annotations
 
@@ -14,6 +10,7 @@ import threading
 from urllib.parse import urlparse
 
 from backend.config import get_settings
+from backend.core.network import proxy_for, browser_proxy
 from backend.logging_setup import get_logger
 
 logger = get_logger()
@@ -98,18 +95,9 @@ def is_cloudflare_block(html: str) -> bool:
 
 # ── 代理 ────────────────────────────────────────────────────
 
-def _get_proxy_dict() -> dict | None:
-    """从配置获取代理字典."""
-    settings = get_settings()
-    if settings.proxy:
-        return {"http": settings.proxy, "https": settings.proxy}
-    return None
-
-
 # ── URL 安全验证 (SSRF 防护) ─────────────────────────────
 
 import ipaddress as _ipaddress
-import random as _random
 
 # 已知的 APK 源域名白名单
 _ALLOWED_DOMAINS: set[str] = {
@@ -191,75 +179,24 @@ def validate_url(url: str, allow_all_https: bool = False) -> str:
         if not allowed:
             raise ValueError(f"域名不在白名单中: {hostname} 如需访问，使用 allow_all_https=True")
 
-    return parsed.geturl()# ── Fetcher 后端 ────────────────────────────────────────────
-
-# TLS 指纹池 (v3.3: 随机轮换降低被 Cloudflare 关联封禁的概率)
-_FINGERPRINTS = [
-    "chrome110", "chrome116", "chrome120", "chrome124", "edge101",
-]
-
-_fetcher = None
-_fetcher_lock = threading.Lock()
-
-
-def _get_fetcher():
-    """获取或创建持久化 Fetcher 实例."""
-    global _fetcher
-    if _fetcher is None:
-        with _fetcher_lock:
-            if _fetcher is None:
-                from scrapling import Fetcher
-                _fetcher = Fetcher()
-    return _fetcher
+    return parsed.geturl()
 
 
 def _http_get_sync(url: str) -> tuple[int, str]:
-    """同步 HTTP GET — Scrapling Fetcher (curl_cffi + browserforge).
-
-    带代理时若代理不可用自动降级为直连请求。
-    """
-    settings = get_settings()
-    proxies = _get_proxy_dict()
-
-    def _do_fetch(proxies_override=None):
-        fetcher = _get_fetcher()
-        return fetcher.get(
-            url,
-            timeout=int(settings.request_timeout),
-            retries=0 if proxies_override is not None else settings.retry_times,
-            retry_delay=settings.retry_delay,
-            impersonate=_random.choice(_FINGERPRINTS),
-            stealthy_headers=True,
-            proxies=proxies_override if proxies_override is not None else proxies,
-            headers={"Accept-Language": "zh-CN,zh;q=0.9"},
-        )
-
-    def _check_response(resp) -> tuple[int, str]:
-        if resp.status == 200 and len(resp.html_content) > 500:
-            return resp.status, resp.html_content
-        if resp.status == 403 and is_cloudflare_block(resp.html_content):
-            return 0, f"Cloudflare blocked: {urlparse(url).hostname}"
-        return resp.status, resp.html_content or ""
-
+    """Use the configured route and let the search orchestrator handle retries."""
+    from curl_cffi import requests
     try:
-        resp = _do_fetch()
-        return _check_response(resp)
-    except Exception as e:
-        err_msg = f"{type(e).__name__}: {e!s}"[:120]
-        # 代理连接失败 → 降级直连重试一次
-        if proxies and ("connect to 127.0.0.1" in str(e).lower()
-                        or "connect to localhost" in str(e).lower()
-                        or "proxy" in str(e).lower()
-                        or "curl: (7)" in str(e)):
-            logger.info("代理不可用 {}，降级为直连: {}", settings.proxy, url[:60])
-            try:
-                resp = _do_fetch(proxies_override={})
-                return _check_response(resp)
-            except Exception as e2:
-                logger.warning("Fetcher error (直连) for {}: {}", url[:60], e2)
-                return 0, f"{type(e2).__name__}: {e2!s}"[:80]
-        logger.warning("Fetcher error for {}: {}", url[:60], e)
-        return 0, err_msg[:80]
+        response = requests.get(url,proxy=proxy_for(url),timeout=max(5,get_settings().request_timeout),
+                                headers={"Accept":"text/html,application/xhtml+xml","Accept-Language":"zh-CN,zh;q=0.9,en;q=0.7"})
+        if response.status_code in (403,429):
+            return response.status_code, ""
+        if is_cloudflare_block(response.text):
+            return 403, ""
+        return response.status_code,response.text
+    except requests.exceptions.Timeout:
+        return 0,"连接超时，请检查系统代理和网络"
+    except requests.exceptions.RequestException as exc:
+        return 0,f"网络连接失败 curl {exc.code}"
 
 
 async def http_get(url: str) -> tuple[int, str]:
@@ -296,12 +233,7 @@ def _stealth_get_sync(url: str) -> tuple[int, str]:
             return super()._cloudflare_solver(page)
 
     settings = get_settings()
-    proxies = _get_proxy_dict()
-    proxy_config = None
-    if proxies:
-        proxy_url = proxies.get("https") or proxies.get("http")
-        if proxy_url:
-            proxy_config = {"server": proxy_url}
+    proxy_config = browser_proxy(url)
 
     hard_timeout = settings.stealth_timeout + 30.0
     result_queue: queue.Queue = queue.Queue()
@@ -357,12 +289,7 @@ def _js_render_get_sync(url: str) -> tuple[int, str]:
     from scrapling.fetchers import StealthySession
 
     settings = get_settings()
-    proxies = _get_proxy_dict()
-    proxy_config = None
-    if proxies:
-        proxy_url = proxies.get("https") or proxies.get("http")
-        if proxy_url:
-            proxy_config = {"server": proxy_url}
+    proxy_config = browser_proxy(url)
 
     hard_timeout = 35.0
     result_queue: queue.Queue = queue.Queue()

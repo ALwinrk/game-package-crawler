@@ -20,6 +20,7 @@ from slowapi.errors import RateLimitExceeded
 
 from backend.api.routes import router
 from backend.config import get_settings
+from backend.core.network import display
 from backend.db.database import init_db, close_db
 from backend.download.manager import get_download_manager
 from backend.logging_setup import setup_logging, get_logger
@@ -79,7 +80,7 @@ async def lifespan(app: FastAPI):
     )
     logger = get_logger()
     logger.info("=" * 60)
-    logger.info("游戏包名爬虫系统 v4.0 启动中...")
+    logger.info("游戏包名爬虫系统 v4.0.2 启动中...")
     logger.info("=" * 60)
 
     # 数据库 (同步, 极快)
@@ -136,7 +137,7 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("无缓存，启动首次采集")
 
-    logger.info("代理: {}", settings.proxy or "未配置")
+    logger.info("当前网络 {}", display("https://apkpure.net/"))
     logger.info("启用站点: {}", ", ".join(settings.enabled_sites))
     logger.info("服务就绪 — 前端可访问 http://127.0.0.1:8000")
 
@@ -161,7 +162,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="游戏包名爬虫系统",
     description="Android APK 版本排查工具 — 后端 API",
-    version="4.0.0",
+    version="4.0.2",
     lifespan=lifespan,
 )
 

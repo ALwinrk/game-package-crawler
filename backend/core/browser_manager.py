@@ -79,7 +79,8 @@ class BrowserManager:
                     self._started = False
                     return False
 
-                proxy_config = {"server": settings.proxy} if settings.proxy else None
+                from backend.core.network import browser_proxy
+                proxy_config = browser_proxy("https://apkpure.net/")
 
                 # v3.3: 反检测增强 — 随机 viewport + 禁用自动化标记 + stealth 脚本
                 _ua = _random.choice([

@@ -27,11 +27,18 @@
         <div class="setting-group">
           <div class="group-title">🌐 网络</div>
           <el-form-item label="代理地址">
-            <el-input v-model="config.proxy" placeholder="http://127.0.0.1:7897" class="glow-input">
+            <el-input v-model="config.proxy" placeholder="留空自动读取 Windows 系统代理" class="glow-input">
               <template #append>
-                <el-button :icon="Link" @click="testProxy" :loading="testingProxy">测试</el-button>
+                <el-button :icon="Link" @click="testProxy" :loading="testingProxy">测试各站</el-button>
               </template>
             </el-input>
+          </el-form-item>
+          <el-form-item label="当前网络">
+            <div>
+              <b>{{ route }}</b>
+              <div>留空自动跟随系统，手动地址保存后优先使用。测试使用已保存的设置。</div>
+              <div v-for="(value, name) in checks" :key="name">{{ name }} · {{ value }}</div>
+            </div>
           </el-form-item>
           <el-form-item label="下载目录">
             <el-input v-model="config.download_path" placeholder="./downloads" class="glow-input" />
@@ -207,10 +214,17 @@ const store = useAppStore()
 const saving = ref(false)
 const memoLoading = ref(false)
 const testingProxy = ref(false)
+const route = ref('检测中…')
+const checks = ref<Record<string,string>>({})
+async function showRoute() {
+  try {
+    route.value = (await (await fetch(`${store.apiBase}/api/network-status`)).json()).route
+  } catch { route.value = '无法读取网络状态' }
+}
 const memoList = ref<any[]>([])
 
 const config = reactive({
-  proxy: 'http://127.0.0.1:7897',
+  proxy: '',
   download_path: './downloads',
   scraper_concurrency: 4,
   download_concurrency: 3,
@@ -218,7 +232,7 @@ const config = reactive({
   cache_ttl_seconds: 300,
   retry_times: 2,
   retry_delay: 1.0,
-  request_timeout: 10.0,
+  request_timeout: 30.0,
   stealth_timeout: 60.0,
   enabled_sites: ['google_play', 'apkpure', 'apkcombo', 'apkmirror', 'apkvision'],
   google_play_cookie_path: '',
@@ -231,6 +245,7 @@ async function loadConfig() {
     const resp = await fetch(`${store.apiBase}/api/config`)
     const data = await resp.json()
     Object.assign(config, data)
+    await showRoute()
   } catch { }
 }
 
@@ -246,6 +261,8 @@ async function saveConfig() {
       const err = await resp.json().catch(() => ({ detail: `HTTP ${resp.status}` }))
       throw new Error(err.detail || `保存失败 (${resp.status})`)
     }
+    checks.value = {}
+    await showRoute()
     ElMessage.success({ message: '💾 设置已保存！', customClass: 'cyber-msg' })
   } catch (e: any) {
     ElMessage.error({ message: e?.message || '保存失败，检查下代理或网络吧~', customClass: 'cyber-msg' })
@@ -255,22 +272,14 @@ async function saveConfig() {
 }
 
 async function testProxy() {
-  if (!config.proxy) {
-    ElMessage.warning('请先填写代理地址')
-    return
-  }
   testingProxy.value = true
   try {
-    const resp = await fetch(`${store.apiBase}/api/test-proxy`, { method: 'POST' })
+    const resp = await fetch(`${store.apiBase}/api/test-proxy`, {method:'POST'})
+    if (!resp.ok) throw new Error()
     const data = await resp.json()
-    if (data.ok) {
-      ElMessage.success({ message: `✅ 代理连接正常 (${data.latency_ms}ms)`, customClass: 'cyber-msg' })
-    } else {
-      ElMessage.warning({ message: `⚠️ ${data.error || '代理可能不太稳定...'}`, customClass: 'cyber-msg' })
-    }
-  } catch {
-    ElMessage.error({ message: '代理连接失败，检查下配置吧~', customClass: 'cyber-msg' })
-  }
+    route.value=data.route
+    checks.value=data.checks
+  } catch { ElMessage.error('检测失败，请检查本地服务') }
   testingProxy.value = false
 }
 

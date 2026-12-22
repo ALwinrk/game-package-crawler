@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     log_retention_days: int = 30
 
     # ── HTTP 超时 ─────────────────────────
-    request_timeout: float = 10.0
+    request_timeout: float = 30.0
     stealth_timeout: float = 60.0  # StealthySession 总超时(含CF挑战)
 
     # ── 每日更新面板 (v2.8.1) ─────────────

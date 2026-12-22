@@ -207,6 +207,11 @@ def _parse_apkcombo_html(html):
     return parse_rows(html, "combo")
 
 
+def panel_proxy(url, configured):
+    from backend.core.network import select
+    return select(url, configured)[0]
+
+
 def _read(url):
     settings = get_settings()
     for _ in range(4):
@@ -215,12 +220,27 @@ def _read(url):
             u.netloc in hosts for hosts in HOSTS.values()
         ):
             raise ValueError("站外重定向已停止")
-        response = requests.get(
-            url,
-            proxy=settings.proxy or None,
-            timeout=settings.request_timeout,
-            allow_redirects=False,
-        )
+        proxy = panel_proxy(url, settings.proxy)
+        timeout = max(5, settings.request_timeout)
+        try:
+            response = requests.get(
+                url,
+                proxy=proxy,
+                timeout=timeout,
+                allow_redirects=False,
+                headers={
+                    "Accept": "text/html,application/xhtml+xml",
+                    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
+                },
+            )
+        except requests.exceptions.Timeout as exc:
+            raise TimeoutError(
+                f"连接超时（{timeout:g} 秒，{'已设置代理' if proxy else '未设置应用代理'}），请检查网络和代理端口"
+            ) from exc
+        except requests.exceptions.RequestException as exc:
+            raise ConnectionError(
+                f"网络请求失败（curl {exc.code}），请检查代理和网络"
+            ) from exc
         if response.status_code in (301, 302, 303, 307, 308):
             from urllib.parse import urljoin
 
@@ -231,7 +251,11 @@ def _read(url):
             or is_cloudflare_block(response.text)
             or "Attention Required! | Cloudflare" in response.text
         ):
-            raise PermissionError(f"访问受限 HTTP {response.status_code}")
+            reason = {
+                403: "站点拒绝访问，可导入浏览器保存的列表 HTML",
+                429: "请求过于频繁，请稍后再试",
+            }.get(response.status_code, "返回验证页面")
+            raise PermissionError(f"HTTP {response.status_code} · {reason}")
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code}")
         return response.text
@@ -240,6 +264,17 @@ def _read(url):
 
 async def _fetch_page(url):
     return await asyncio.to_thread(_read, url)
+
+
+async def fetch_listing(url):
+    try:
+        return await _fetch_page(url)
+    except TimeoutError:
+        if get_settings().retry_times < 1:
+            raise
+        logger.warning("列表超时，等待后重试一次 {}", url)
+        await asyncio.sleep(max(1, get_settings().retry_delay))
+        return await _fetch_page(url)
 
 
 async def enrich(row, site):
@@ -322,7 +357,7 @@ async def collect(source, stats, full_refresh=False):
             conn.close()
     for site, url in endpoints(source, bool(cache)):
         try:
-            page = parse_rows(await _fetch_page(url), site)
+            page = parse_rows(await fetch_listing(url), site)
             successes += 1
             for item in page:
                 key = item["package_name"] or item["detail_url"]
@@ -333,7 +368,10 @@ async def collect(source, stats, full_refresh=False):
         except Exception as exc:
             errors.append(str(exc)[:100])
             logger.warning("{} {} {}", source, url, exc)
-            if isinstance(exc, PermissionError) or source == "apkcombo_trending":
+            if (
+                isinstance(exc, (PermissionError, ConnectionError, TimeoutError))
+                or source == "apkcombo_trending"
+            ):
                 break
         if site in ("pure", "combo"):
             await asyncio.sleep(1.25)

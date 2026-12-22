@@ -13,6 +13,7 @@ import aiohttp
 import aiofiles
 
 from backend.config import get_settings
+from backend.core.network import proxy_for, browser_proxy
 from backend.db.database import get_connection
 from backend.logging_setup import get_logger
 from backend.models.schemas import DownloadTask
@@ -69,7 +70,6 @@ class DownloadManager:
         self._running = True
         connector = aiohttp.TCPConnector(limit=self.concurrency + 2)
         settings = get_settings()
-        proxy = settings.proxy if settings.proxy else None
         self._session = aiohttp.ClientSession(connector=connector)
 
         logger.info("下载管理器已启动 (并发={})", self.concurrency)
@@ -168,7 +168,7 @@ class DownloadManager:
                 return
 
         settings = get_settings()
-        proxy = settings.proxy if settings.proxy else None
+        proxy = proxy_for(task.url)
 
         async with self._session.get(
             task.url,
@@ -280,7 +280,7 @@ class DownloadManager:
 
                 with sync_playwright() as p:
                     browser = p.chromium.launch(
-                        headless=True, executable_path=chrome_exe,
+                        headless=True, executable_path=chrome_exe, proxy=browser_proxy(task.url),
                         args=["--no-sandbox"],
                         downloads_path=str(Path(task.save_path).parent),
                     )
@@ -526,7 +526,7 @@ class DownloadManager:
                 # 用 aiohttp 下载直链
                 async with self._session.get(
                     direct_url,
-                    proxy=getattr(get_settings(), "proxy", None) or None,
+                    proxy=proxy_for(direct_url),
                     timeout=aiohttp.ClientTimeout(total=600),
                 ) as resp:
                     if resp.status not in (200, 206):
@@ -586,7 +586,7 @@ class DownloadManager:
         """HEAD 请求验证下载链接是否可访问."""
         try:
             async with self._session.head(
-                url, timeout=aiohttp.ClientTimeout(total=8), allow_redirects=True
+                url, proxy=proxy_for(url), timeout=aiohttp.ClientTimeout(total=8), allow_redirects=True
             ) as resp:
                 return resp.status in (200, 206)
         except Exception:

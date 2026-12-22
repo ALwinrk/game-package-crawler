@@ -15,7 +15,12 @@ from backend.scrapers.apkmirror import ApkmirrorScraper
 from backend.scrapers.apkvision import ApkvisionScraper
 import re as _re
 
-from backend.core.version import best_version, best_version_code, compare_version_codes, is_plausible_version
+from backend.core.version import (
+    best_version,
+    best_version_code,
+    compare_version_codes,
+    is_plausible_version,
+)
 
 logger = get_logger()
 
@@ -26,18 +31,19 @@ def _is_placeholder_whats_new(text: str) -> bool:
         return True
     t = text.strip().lower()
     patterns = [
-        r"what'?s new in the latest",        # "What's new in the latest 4.4.0" 等
+        r"what'?s new in the latest",  # "What's new in the latest 4.4.0" 等
         r"^whats new[!.]*$",
         r"^no recent changes[!.]*$",
         r"^暂无更新[!.]*$",
-        r"^last updated on [\d\-]+$",        # 仅日期行，无实际内容
+        r"^last updated on [\d\-]+$",  # 仅日期行，无实际内容
     ]
     for p in patterns:
         if _re.search(p, t):
             return True
-    if _re.match(r'^[\d\.\s\-]+$', t):
+    if _re.match(r"^[\d\.\s\-]+$", t):
         return True
     return False
+
 
 # ── 站点分组 ───────────────────────────────────────────────
 
@@ -93,11 +99,18 @@ async def _fetch_scrapers(
             try:
                 for attempt in range(settings.retry_times + 1):
                     result = await scraper.fetch(package)
-                    if result.ok or attempt == settings.retry_times:
+                    if (
+                        result.ok
+                        or attempt == settings.retry_times
+                        or any(x in (result.error or "") for x in ("403", "429", "404"))
+                    ):
                         return result
                     logger.debug(
                         "{} 第 {}/{} 次重试: {}",
-                        scraper.name, attempt + 1, settings.retry_times, package,
+                        scraper.name,
+                        attempt + 1,
+                        settings.retry_times,
+                        package,
                     )
                     await asyncio.sleep(settings.retry_delay)
                 return result
@@ -131,7 +144,12 @@ def _build_fetch_result(
     for info in results.values():
         # v3.8: 防御性检查 — 跳过爬虫返回的错误包名数据
         if info.package and info.package != package:
-            logger.warning("爬虫 {} 返回了错误包名: {} ≠ {}，已跳过", info.source, info.package, package)
+            logger.warning(
+                "爬虫 {} 返回了错误包名: {} ≠ {}，已跳过",
+                info.source,
+                info.package,
+                package,
+            )
             continue
         if info.version and not info.error and is_plausible_version(info.version):
             versions.append(info.version)
@@ -140,7 +158,9 @@ def _build_fetch_result(
         if info.version_code and not info.error:
             codes.append(info.version_code)
 
-    google_version = results.get("Google Play", ApkInfo(source="", package=package)).version
+    google_version = results.get(
+        "Google Play", ApkInfo(source="", package=package)
+    ).version
     best_v = best_version(versions, google_version)
     best_vc = best_version_code(codes)
 
@@ -151,6 +171,7 @@ def _build_fetch_result(
         vn_status = CompareStatus.MATCHED
         if expected_version and best_v:
             from backend.core.version import compare_versions, normalize
+
             cmp = compare_versions(best_v, expected_version)
             if cmp == 1:
                 vn_status = CompareStatus.NEWER
@@ -234,6 +255,55 @@ def _build_fetch_result(
 # ── 公开 API ────────────────────────────────────────────────
 
 
+async def _query(mode, package, expected_version, expected_version_code, force):
+    from backend.core.cache import get_scraper_cache
+
+    from backend.core.network import proxy_for
+    from backend.core.catalog import PACKAGE
+
+    package = package.strip()
+    if not PACKAGE.fullmatch(package):
+        return FetchResult(
+            package=package, error="包名格式错误", compare_status=CompareStatus.ERROR
+        )
+    cache = get_scraper_cache()
+    # Reuse only raw site results, never a previous user's version comparison.
+    route = tuple(
+        proxy_for("https://" + host + "/")
+        for host in (
+            "apkpure.net",
+            "apkcombo.com",
+            "play.google.com",
+            "apkvision.org",
+            "www.apkmirror.com",
+        )
+    )
+    key = mode + ":" + str(hash((route, tuple(get_settings().enabled_sites))))
+    if not force:
+        cached = await cache.get(package, key)
+        if cached is not None:
+            return _build_fetch_result(
+                package, cached, expected_version, expected_version_code
+            )
+
+    scrapers = _get_scrapers(
+        {"fast": FAST_SCRAPERS, "slow": SLOW_SCRAPERS, "all": ALL_SCRAPERS}[mode]
+    )
+    if not scrapers:
+        return FetchResult(
+            package=package,
+            error="无启用的数据源",
+            compare_status=CompareStatus.ERROR,
+        )
+    results = await _fetch_scrapers(package, scrapers)
+    result = _build_fetch_result(
+        package, results, expected_version, expected_version_code
+    )
+    if results and all(v.ok for v in results.values()):
+        await cache.set(package, key, results)
+    return result
+
+
 async def query_fast(
     package: str,
     expected_version: str | None = None,
@@ -241,25 +311,7 @@ async def query_fast(
     force: bool = False,
 ) -> FetchResult:
     """快速排查 — Google Play + APKPure + APKCombo（秒级响应）."""
-    from backend.core.cache import get_scraper_cache
-
-    cache = get_scraper_cache()
-    if not force:
-        cached = await cache.get(package, "fast")
-        if cached is not None:
-            return cached
-
-    scrapers = _get_scrapers(FAST_SCRAPERS)
-    if not scrapers:
-        return FetchResult(
-            package=package,
-            error="无启用的快速源",
-            compare_status=CompareStatus.ERROR,
-        )
-    results = await _fetch_scrapers(package, scrapers)
-    result = _build_fetch_result(package, results, expected_version, expected_version_code)
-    await cache.set(package, "fast", result)
-    return result
+    return await _query("fast", package, expected_version, expected_version_code, force)
 
 
 async def query_slow(
@@ -269,25 +321,7 @@ async def query_slow(
     force: bool = False,
 ) -> FetchResult:
     """慢速排查 — APKMirror + APKVision（浏览器渲染，需 30-90s）."""
-    from backend.core.cache import get_scraper_cache
-
-    cache = get_scraper_cache()
-    if not force:
-        cached = await cache.get(package, "slow")
-        if cached is not None:
-            return cached
-
-    scrapers = _get_scrapers(SLOW_SCRAPERS)
-    if not scrapers:
-        return FetchResult(
-            package=package,
-            error="无启用的慢速源",
-            compare_status=CompareStatus.ERROR,
-        )
-    results = await _fetch_scrapers(package, scrapers)
-    result = _build_fetch_result(package, results, expected_version, expected_version_code)
-    await cache.set(package, "slow", result)
-    return result
+    return await _query("slow", package, expected_version, expected_version_code, force)
 
 
 async def query_single(
@@ -297,25 +331,7 @@ async def query_single(
     force: bool = False,
 ) -> FetchResult:
     """全量排查 — 所有启用的站点（快速 + 慢速）."""
-    from backend.core.cache import get_scraper_cache
-
-    cache = get_scraper_cache()
-    if not force:
-        cached = await cache.get(package, "all")
-        if cached is not None:
-            return cached
-
-    scrapers = _get_scrapers(ALL_SCRAPERS)
-    if not scrapers:
-        return FetchResult(
-            package=package,
-            error="无启用的数据源",
-            compare_status=CompareStatus.ERROR,
-        )
-    results = await _fetch_scrapers(package, scrapers)
-    result = _build_fetch_result(package, results, expected_version, expected_version_code)
-    await cache.set(package, "all", result)
-    return result
+    return await _query("all", package, expected_version, expected_version_code, force)
 
 
 async def query_batch(
@@ -335,7 +351,9 @@ async def query_batch(
     Returns:
         FetchResult 列表.
     """
-    query_fn = {"fast": query_fast, "slow": query_slow, "all": query_single}.get(mode, query_fast)
+    query_fn = {"fast": query_fast, "slow": query_slow, "all": query_single}.get(
+        mode, query_fast
+    )
 
     settings = get_settings()
     concurrency = getattr(settings, "batch_concurrency", 5)
@@ -353,9 +371,6 @@ async def query_batch(
                 await progress_callback(idx + 1, total, result)
             return result
 
-    tasks = [
-        _process_one(i, pkg, ev, evc)
-        for i, (pkg, ev, evc) in enumerate(packages)
-    ]
+    tasks = [_process_one(i, pkg, ev, evc) for i, (pkg, ev, evc) in enumerate(packages)]
     results = await asyncio.gather(*tasks)
     return [r for r in results if r is not None]

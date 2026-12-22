@@ -58,6 +58,9 @@
       <el-tabs v-model="activeSource">
         <!-- APKPure -->
         <el-tab-pane label="APKPure" name="apkpure">
+          <label style="font-size:12px">导入 APKPure 榜单 HTML
+            <input type="file" accept=".html,.htm" @change="importList($event, true)">
+          </label>
           <div v-if="data.apkpure.length" class="table-grid">
             <el-table v-for="(col, ci) in chunkItems(data.apkpure, 20)" :key="ci" :data="col" v-loading="loading" size="small" class="grid-table" empty-text="-">
               <el-table-column label="" :width="fullWidth ? 52 : 40">
@@ -94,7 +97,7 @@
         <!-- APKCombo -->
         <el-tab-pane label="APKCombo" name="apkcombo">
           <label style="font-size:12px">导入当前栏目 HTML 快照
-            <input type="file" accept=".html,.htm" @change="importCombo">
+            <input type="file" accept=".html,.htm" @change="importList($event)">
           </label>
           <el-tabs v-model="comboTab" type="card" size="small">
             <el-tab-pane label="🔥 热门" name="popular">
@@ -297,16 +300,16 @@ const data = ref<DailyData>({
 const loading = ref(false)
 const activeSource = ref('apkpure')
 const comboTab = ref('popular')
-async function importCombo(event: Event) {
+async function importList(event: Event, pure = false) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
   input.value = ''
   const body = new FormData()
   body.append('file', file)
-  const source = comboTab.value === 'popular' ? 'apkcombo' : 'apkcombo_trending'
+  const source = pure ? 'apkpure' : comboTab.value === 'popular' ? 'apkcombo' : 'apkcombo_trending'
   try {
-    const res = await fetch(`${store.apiBase}/api/daily-updates/import-combo?source=${source}`, {method:'POST',body})
+    const res = await fetch(`${store.apiBase}/api/daily-updates/import-html?source=${source}`, {method:'POST',body})
     const json = await res.json()
     if (!res.ok) throw new Error(json.detail || '导入失败')
     ElMessage.success(`解析到 ${json.count} 款游戏，已按包名合并`)

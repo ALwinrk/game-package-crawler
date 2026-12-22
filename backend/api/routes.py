@@ -41,30 +41,29 @@ async def health():
     return {"status": "ok"}
 
 
+@router.get("/network-status")
+async def network_status():
+    from backend.core.network import display
+    return {"route":display("https://apkpure.net/")}
+
+
 @router.post("/test-proxy")
 async def test_proxy():
-    """测试代理连通性 — 通过代理访问 apkcombo.com 验证.
-
-    返回: {"ok": true, "latency_ms": 123} 或 {"ok": false, "error": "..."}
-    """
-    import time
-    from backend.config import get_settings
-    from backend.core.http_client import _http_get_sync as http_get_sync
-
-    settings = get_settings()
-    if not settings.proxy:
-        return {"ok": False, "error": "未配置代理"}
-
-    test_url = "https://apkcombo.com"
-    start = time.time()
-    try:
-        status, html = await asyncio.to_thread(http_get_sync, test_url)
-        latency = round((time.time() - start) * 1000)
-        if status == 200 and len(html) > 500:
-            return {"ok": True, "latency_ms": latency}
-        return {"ok": False, "error": f"HTTP {status}", "latency_ms": latency}
-    except Exception as e:
-        return {"ok": False, "error": str(e), "latency_ms": round((time.time() - start) * 1000)}
+    from backend.core.network import display
+    from backend.core.http_client import http_get
+    async def check(name,url):
+        status,html = await http_get(url)
+        if status==200 and len(html)>500:
+            return name,"HTTP 200"
+        return name, f"HTTP {status}" if status else html[:64]
+    checks = await asyncio.gather(*(check(name,url) for name,url in {
+        "APKPure":"https://apkpure.net/cn/ranking/latest-updated-android-games",
+        "APKCombo":"https://apkcombo.com/zh/category/game/",
+        "Google Play":"https://play.google.com/store/apps/details?id=com.aniplex.fategrandorder",
+        "APKVision":"https://apkvision.org/games/",
+        "APKMirror":"https://www.apkmirror.com/"
+    }.items()))
+    return {"ok":all(v=="HTTP 200" for _,v in checks),"checks":dict(checks),"route":display("https://apkpure.net/")}
 
 
 # ── 爬取 ───────────────────────────────────────────────────
@@ -597,6 +596,7 @@ async def config_update(data: dict[str, Any]):
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     reload_settings()
+    await get_scraper_cache().clear()
     return {"ok": True}
 
 
@@ -878,20 +878,22 @@ async def extract_links(request: Request, data: dict[str, Any]):
     }
 
 
+@router.post("/daily-updates/import-html")
 @router.post("/daily-updates/import-combo")
 async def import_combo(file: UploadFile = File(...), source: str = "apkcombo_trending"):
     """仅解析本地列表快照，不执行脚本、不请求页面中的链接。"""
     from backend.cron import update_tracker as tracker
     from datetime import datetime, timezone
-    if source not in ("apkcombo", "apkcombo_trending"):
-        raise HTTPException(400, "仅支持 APKCombo 列表")
+    if source not in ("apkpure", "apkcombo", "apkcombo_trending"):
+        raise HTTPException(400, "仅支持 APKPure 和 APKCombo 列表")
     raw = await file.read(5_000_001)
     if len(raw) > 5_000_000:
         raise HTTPException(413, "页面文件不能超过 5 MB")
     try:
-        rows = await asyncio.to_thread(tracker._parse_apkcombo_html, raw.decode("utf-8-sig"))
+        parser = tracker._parse_apkpure_html if source == "apkpure" else tracker._parse_apkcombo_html
+        rows = await asyncio.to_thread(parser, raw.decode("utf-8-sig"))
     except ValueError:
-        raise HTTPException(422, "无法识别游戏列表，请选择 UTF-8 格式的 APKCombo 游戏列表 HTML")
+        raise HTTPException(422, "无法识别游戏列表，请选择 UTF-8 格式的对应游戏列表 HTML")
     if not rows:
         raise HTTPException(422, "过滤后没有可导入的游戏")
     if len(rows) > 500:
