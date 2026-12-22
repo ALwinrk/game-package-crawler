@@ -5,7 +5,7 @@
         <div class="panel-header">
           <div class="header-left">
             <span class="panel-title">📰 实时更新游戏</span>
-            <span v-if="lastFetchedAt" class="fetched-time">数据更新于 {{ lastFetchedAt }}</span>
+            <span v-if="lastFetchedAt" class="fetched-time">上次检查 {{ lastFetchedAt }}</span>
           </div>
           <div class="header-actions">
             <!-- v3.6: 数据源选择器 -->
@@ -42,6 +42,19 @@
         </div>
       </template>
 
+      <div class="collect-status">
+        <div v-for="s in allSources" :key="s.value">
+          <b>{{ s.label }}</b>
+          <template v-if="health[s.value]">
+            <strong :class="{problem:health[s.value].warning}">{{ health[s.value].state }}</strong>
+            <span>采集 {{ health[s.value].count }} · 新增 {{ health[s.value].new }}</span>
+            <span v-if="health[s.value].pending">待确认 {{ health[s.value].pending }}</span>
+            <small>上次成功 {{ health[s.value].last || '—' }}</small>
+            <small class="problem">{{ health[s.value].warning }}</small>
+          </template>
+          <span v-else>等待采集</span>
+        </div>
+      </div>
       <el-tabs v-model="activeSource">
         <!-- APKPure -->
         <el-tab-pane label="APKPure" name="apkpure">
@@ -58,7 +71,7 @@
                   <div class="game-name-cell">
                     <a v-if="row.detail_url" :href="row.detail_url" target="_blank" class="game-name-link">{{ row.app_name }}</a>
                         <span v-else class="game-name">{{ row.app_name }}</span>
-                    <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name }}</span>
+                    <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
                   </div>
                 </template>
               </el-table-column>
@@ -80,6 +93,9 @@
 
         <!-- APKCombo -->
         <el-tab-pane label="APKCombo" name="apkcombo">
+          <label style="font-size:12px">导入当前栏目 HTML 快照
+            <input type="file" accept=".html,.htm" @change="importCombo">
+          </label>
           <el-tabs v-model="comboTab" type="card" size="small">
             <el-tab-pane label="🔥 热门" name="popular">
               <div v-if="data.apkcombo.length" class="table-grid">
@@ -95,7 +111,7 @@
                       <div class="game-name-cell">
                         <a v-if="row.detail_url" :href="row.detail_url" target="_blank" class="game-name-link">{{ row.app_name }}</a>
                         <span v-else class="game-name">{{ row.app_name }}</span>
-                        <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name }}</span>
+                        <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
                       </div>
                     </template>
                   </el-table-column>
@@ -122,7 +138,7 @@
                       <div class="game-name-cell">
                         <a v-if="row.detail_url" :href="row.detail_url" target="_blank" class="game-name-link">{{ row.app_name }}</a>
                         <span v-else class="game-name">{{ row.app_name }}</span>
-                        <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name }}</span>
+                        <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
                       </div>
                     </template>
                   </el-table-column>
@@ -153,7 +169,7 @@
                   <div class="game-name-cell">
                     <a v-if="row.detail_url" :href="row.detail_url" target="_blank" class="game-name-link">{{ row.app_name }}</a>
                         <span v-else class="game-name">{{ row.app_name }}</span>
-                    <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name }}</span>
+                    <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
                   </div>
                 </template>
               </el-table-column>
@@ -188,7 +204,7 @@
                   <div class="game-name-cell">
                     <a v-if="row.detail_url" :href="row.detail_url" target="_blank" class="game-name-link">{{ row.app_name }}</a>
                         <span v-else class="game-name">{{ row.app_name }}</span>
-                    <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name }}</span>
+                    <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
                   </div>
                 </template>
               </el-table-column>
@@ -281,6 +297,22 @@ const data = ref<DailyData>({
 const loading = ref(false)
 const activeSource = ref('apkpure')
 const comboTab = ref('popular')
+async function importCombo(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  input.value = ''
+  const body = new FormData()
+  body.append('file', file)
+  const source = comboTab.value === 'popular' ? 'apkcombo' : 'apkcombo_trending'
+  try {
+    const res = await fetch(`${store.apiBase}/api/daily-updates/import-combo?source=${source}`, {method:'POST',body})
+    const json = await res.json()
+    if (!res.ok) throw new Error(json.detail || '导入失败')
+    ElMessage.success(`解析到 ${json.count} 款游戏，已按包名合并`)
+    await fetchUpdates(true)
+  } catch (err) { ElMessage.error(String(err)) }
+}
 const lastFetchedAt = ref('')
 let pollTimer: number | null = null
 let lastModified: string | null = null
@@ -288,6 +320,7 @@ let lastModified: string | null = null
 // 右键复制菜单
 const ctxMenu = reactive({ show: false, x: 0, y: 0, pkg: '' })
 function onContextMenu(e: MouseEvent, pkg: string) {
+  if (!pkg) return
   ctxMenu.show = true
   let mx = e.clientX + 4
   let my = e.clientY + 4
@@ -382,6 +415,7 @@ function startRefreshPolling(label: string): void {
         clearInterval(timer)
         refreshPolling.value = false
         if (attempts >= maxAttempts) ElMessage.warning(`${label}：等待超时，请稍后手动刷新面板`)
+        else if (selectedSources.value.some(s => sj.details?.[s]?.warning)) ElMessage.warning('部分数据源异常，请查看采集状态')
         else ElMessage.success(`${label}完成`)
       }
     } catch {
@@ -456,20 +490,42 @@ async function refresh(): Promise<void> {
   await refreshFull()
 }
 
+const health = ref<Record<string, any>>({})
+let healthTimer: number | undefined
+async function updateHealth() {
+  try {
+    const resp = await fetch(`${store.apiBase}/api/daily-updates/refresh-status`)
+    if (!resp.ok) return
+    const next = (await resp.json()).details || {}
+    const changed = JSON.stringify(next) !== JSON.stringify(health.value)
+    health.value = next
+    if (changed && !loading.value) await fetchUpdates(true)
+  } catch (err) { console.warn(err) }
+}
+
 onMounted(async () => {
   await fetchUpdates()
   const intervalMs = (data.value.poll_interval || 300) * 1000
-  pollTimer = window.setInterval(() => fetchUpdates(), intervalMs)
+  resetPollTimer(intervalMs)
+  await updateHealth()
+  healthTimer = window.setInterval(updateHealth, 10000)
   document.addEventListener('click', hideMenu)
 })
 
 onUnmounted(() => {
+  window.clearInterval(healthTimer)
   if (pollTimer) clearInterval(pollTimer)
   document.removeEventListener('click', hideMenu)
 })
 </script>
 
 <style scoped>
+.collect-status { display:grid; grid-template-columns:repeat(auto-fit,minmax(148px,1fr)); gap:8px; margin:0 0 10px }
+.collect-status > div { background:var(--el-fill-color-light); border-radius:8px; padding:10px; font-size:12px; display:grid; gap:4px; overflow-wrap:anywhere }
+.collect-status strong { color:var(--el-color-success) }
+.collect-status .problem { color:var(--el-color-danger) }
+.collect-status small:empty { display:none }
+
 .daily-card { border-radius: var(--radius-xl) !important; width: 100%; }
 
 .panel-header {

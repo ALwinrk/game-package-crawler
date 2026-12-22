@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     cache_ttl_seconds: int = 300       # 爬虫结果缓存有效期(秒)，默认5分钟
 
     # ── 代理 ──────────────────────────────
-    proxy: str = "http://127.0.0.1:7897"
+    proxy: str = ""
 
     # ── 站点开关 ──────────────────────────
     enabled_sites: list[str] = [
@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     stealth_timeout: float = 60.0  # StealthySession 总超时(含CF挑战)
 
     # ── 每日更新面板 (v2.8.1) ─────────────
-    update_check_interval: int = 1800    # 定时抓取间隔(秒), 默认30分钟
+    update_check_interval: int = 900    # 定时抓取间隔(秒), 默认15分钟
     daily_updates_pages: int = 3         # 每个源抓取页数
     daily_updates_limit: int = 20        # API 默认返回条数
     frontend_poll_interval: int = 300    # 前端轮询间隔(秒), 默认5分钟

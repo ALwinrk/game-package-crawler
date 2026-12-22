@@ -1,0 +1,130 @@
+import pytest
+from bs4 import BeautifulSoup
+from backend.core.catalog import (
+    package_from_url,
+    listings,
+    metadata,
+    vision_package,
+    exact_link,
+)
+from backend.cron import update_tracker as t
+from backend.db import database as db
+
+
+def test_package():
+    assert package_from_url("/zh/game/org.example.game/?x=1") == "org.example.game"
+    assert package_from_url("/zh/category/game/") is None
+    assert package_from_url("/a/com..bad") is None
+    assert not exact_link('<a href="/x/com.foo.pro">Pro</a>', "pure", "com.foo")
+
+
+def test_pure():
+    html = """<div data-dt-app="jp.co.demo"><a href="/cn/game/jp.co.demo"><img data-src="/a.jpg" alt="赛车"></a>
+              <span class="apk-date">Update: 2026年12月21日</span>
+              <div class="info-sdk"><span>1.2.3</span> by Demo</div></div>"""
+    (row,) = t._parse_apkpure_html(html)
+    assert (row["updated_at"], row["version_name"], row["app_name"]) == (
+        "2026-12-21",
+        "1.2.3",
+        "赛车",
+    )
+    assert row["icon_url"] == "https://apkpure.net/a.jpg"
+
+
+COMBO = """<main><a href="/zh/fgo-english/com.aniplex.fategrandorder.en/?a=1"><p>FGO English</p><p>50 M+</p></a>
+<a class="l_item" href="/zh/a/io.demo.game/"><span class="name">Alpha</span></a>
+<a href="https://example.org/x/com.foo/">other</a><a href="/zh/a/io.demo.game/">dup</a></main>"""
+
+
+def test_combo():
+    rows = t._parse_apkcombo_html(COMBO)
+    assert [i["package_name"] for i in rows] == [
+        "com.aniplex.fategrandorder.en",
+        "io.demo.game",
+    ]
+    assert rows[0]["download_count"] == "50 M+"
+    with pytest.raises(ValueError):
+        t._parse_apkcombo_html("<div>unavailable</div>")
+
+
+def test_vision():
+    html = """<a class="apk-games-card" href="/games/racing/blur-136511/">
+    <span class="apk-games-card__title">Blur</span><span class="apk-games-card__version">v2</span></a>
+    <a href="/apps/video/movie-123/">App</a>"""
+    (row,) = listings(html, "vision")
+    assert row["app_name"] == "Blur" and row["version_name"] == "v2"
+    doc = BeautifulSoup(
+        """<script type="application/ld+json">{"@graph":[{"softwareVersion":"2.5","dateModified":"2026-12-21"}]}</script>
+    <a href="https://play.google.com/store/apps/details?hl=en&amp;id=net.demo.game">Play</a>""",
+        "html.parser",
+    )
+    assert vision_package(doc) == "net.demo.game"
+    assert metadata(doc)["softwareVersion"] == "2.5"
+    assert (
+        vision_package(
+            BeautifulSoup(
+                '<td class="appinfo-package-name">org.demo.game</td>', "html.parser"
+            )
+        )
+        == "org.demo.game"
+    )
+
+
+@pytest.fixture
+def tempdb(tmp_path, monkeypatch):
+    db.close_db()
+    monkeypatch.setattr(db, "DB_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(t, "STATUS", {})
+    db.init_db()
+    yield
+    db.close_db()
+
+
+@pytest.mark.asyncio
+async def test_preserve_and_recover(tempdb, monkeypatch):
+    async def valid(url):
+        return COMBO
+
+    async def blocked(url):
+        raise PermissionError("HTTP 403")
+
+    async def noop(*args):
+        pass
+
+    monkeypatch.setattr(t, "enrich", noop)
+    monkeypatch.setattr(t, "_fetch_page", valid)
+    await t.update_once(True, ["apkcombo"])
+    assert t.STATUS["apkcombo"]["new"] == 2
+    monkeypatch.setattr(t, "_fetch_page", blocked)
+    for _ in range(3):
+        await t.update_once(False, ["apkcombo"])
+    assert await t.is_circuit_open("apkcombo")
+    assert len(t._load_existing_packages("apkcombo")) == 2
+    monkeypatch.setattr(t, "_fetch_page", valid)
+    await t.update_once(True, ["apkcombo"])
+    assert not await t.is_circuit_open("apkcombo")
+    assert t.STATUS["apkcombo"]["new"] == 0
+
+
+@pytest.mark.asyncio
+async def test_pending(tempdb, monkeypatch):
+    async def page(url):
+        if url.endswith("updated/"):
+            return '<a href="/games/racing/blur-136511/">Blur</a>'
+        return "<h1>Blur</h1>"
+
+    monkeypatch.setattr(t, "_fetch_page", page)
+    await t.update_once(False, ["apkvision_updated"])
+    assert t.STATUS["apkvision_updated"]["pending"] == 1
+
+    async def real(url):
+        return (
+            await page(url)
+            if url.endswith("updated/")
+            else '<div class="appinfo-package-name">net.blur.game</div>'
+        )
+
+    monkeypatch.setattr(t, "_fetch_page", real)
+    await t.update_once(False, ["apkvision_updated"])
+    assert t._load_existing_packages("apkvision_updated") == {"net.blur.game"}

@@ -655,7 +655,7 @@ async def daily_updates(
                 "SELECT app_name, icon_url, detail_url, package_name, "
                 "download_count, version_name, updated_at "
                 "FROM daily_updates WHERE source = ? "
-                "ORDER BY updated_at DESC LIMIT ?"
+                "ORDER BY COALESCE(updated_at, date(fetched_at)) DESC, id DESC LIMIT ?"
             )
             rows = conn.execute(sql, (src, src_limit)).fetchall()
             result[src] = [
@@ -663,10 +663,10 @@ async def daily_updates(
                     "app_name": r["app_name"],
                     "icon_url": r["icon_url"] or "",
                     "detail_url": r["detail_url"] or "",
-                    "package_name": r["package_name"],
+                    "package_name": "" if r["package_name"].startswith("@") else r["package_name"],
                     "download_count": r["download_count"] or "",
                     "version_name": r["version_name"] or "",
-                    "updated_at": r["updated_at"],
+                    "updated_at": r["updated_at"] or "日期未知",
                 }
                 for r in rows
             ]
@@ -759,7 +759,9 @@ async def trigger_incremental_refresh(body: dict[str, Any] | None = None):
 @router.get("/daily-updates/refresh-status")
 async def refresh_status():
     """查询刷新任务是否正在运行."""
-    return {"running": len(_refreshing_sources) > 0, "sources": list(_refreshing_sources)}
+    from backend.cron.update_tracker import STATUS
+    active = _refreshing_sources | {k for k,v in STATUS.items() if v["state"] == "采集中"}
+    return {"running": bool(active), "sources": sorted(active), "details": STATUS}
 
 
 def _parse_sources(body: dict[str, Any] | None) -> list[str]:
@@ -874,3 +876,27 @@ async def extract_links(request: Request, data: dict[str, Any]):
         "best": {"url": best.url, "arch": best.arch, "source": best.source} if best else None,
         "download_page_url": download_page_url,
     }
+
+
+@router.post("/daily-updates/import-combo")
+async def import_combo(file: UploadFile = File(...), source: str = "apkcombo_trending"):
+    """仅解析本地列表快照，不执行脚本、不请求页面中的链接。"""
+    from backend.cron import update_tracker as tracker
+    from datetime import datetime, timezone
+    if source not in ("apkcombo", "apkcombo_trending"):
+        raise HTTPException(400, "仅支持 APKCombo 列表")
+    raw = await file.read(5_000_001)
+    if len(raw) > 5_000_000:
+        raise HTTPException(413, "页面文件不能超过 5 MB")
+    try:
+        rows = await asyncio.to_thread(tracker._parse_apkcombo_html, raw.decode("utf-8-sig"))
+    except ValueError:
+        raise HTTPException(422, "无法识别游戏列表，请选择 UTF-8 格式的 APKCombo 游戏列表 HTML")
+    if not rows:
+        raise HTTPException(422, "过滤后没有可导入的游戏")
+    if len(rows) > 500:
+        raise HTTPException(422, "单页不能超过 500 条")
+    async with tracker.LOCKS[source]:
+        await tracker.save_incremental(source, rows)
+        tracker.set_last_modified(datetime.now(timezone.utc))
+    return {"count": len(rows)}

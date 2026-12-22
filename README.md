@@ -1,3 +1,9 @@
+# 游戏包名排查系统 v4.0.0
+
+[本版更新](RELEASE-v4.0.0.md)
+
+请先阅读 [使用说明](使用说明.md)。Windows 解压后运行 start_windows.bat。下方保留历史说明。
+
 # 游戏包名爬虫系统 v3.8
 
 Android APK 版本排查工具 — FastAPI + Vue 3 前后端分离架构。支持 6 大站点/数据源并发查询、实时更新游戏面板（APKPure/APKCombo/APKVision）、版本对比、内置异步下载（断点续传+重试+架构识别）、Excel 批量处理、记忆化输入、动态系统公告。

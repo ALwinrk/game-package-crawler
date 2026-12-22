@@ -1,0 +1,203 @@
+"""Public game catalog parsers. No network or database access."""
+
+import json
+import re
+from urllib.parse import urljoin, urlsplit, parse_qs, unquote
+from bs4 import BeautifulSoup
+
+PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
+HOSTS = {
+    "pure": ("apkpure.net", "apkpure.com"),
+    "combo": ("apkcombo.com",),
+    "vision": ("apkvision.org",),
+}
+
+
+def package_from_url(url):
+    path = unquote(urlsplit(url).path).rstrip("/")
+    part = path.split("/")[-1]
+    if PACKAGE.fullmatch(part) and not part.lower().endswith(
+        (".html", ".php", ".jpg", ".png", ".apk")
+    ):
+        return part
+
+
+def detail_link(href, site):
+    try:
+        u = urlsplit(urljoin("https://" + HOSTS[site][0] + "/", href))
+        if u.netloc not in HOSTS[site] or u.scheme not in ("https", "http"):
+            return ""
+        if any(
+            p in u.path.split("/")
+            for p in ("download", "search", "versions", "category", "ranking")
+        ):
+            return ""
+        if site == "vision":
+            if not re.fullmatch(r"/games/(?:[^/]+/)*[^/]+-\d+/?", u.path):
+                return ""
+        elif not package_from_url(u.path):
+            return ""
+        return "https://" + u.netloc + u.path
+    except ValueError:
+        return ""
+
+
+def label(el):
+    return el.get_text(" ", strip=True) if el else ""
+
+
+def listings(html, site):
+    soup = BeautifulSoup(html, "html.parser")
+    rows = {}
+    for a in soup.select("a[href]"):
+        if a.find_parent(["nav", "aside", "header", "footer"]) or a.find_parent(
+            class_=["search-history", "search-suggest", "suggestions"]
+        ):
+            continue
+        url = detail_link(a["href"], site)
+        if not url:
+            continue
+        pkg = package_from_url(url) or ""
+        card = a.find_parent(attrs={"data-dt-app": pkg}) if pkg else None
+        if not card:
+            card = (
+                a.find_parent(
+                    class_=[
+                        "main-news",
+                        "mainb-item",
+                        "ranking-apk-item",
+                        "l_item",
+                        "app-item",
+                    ]
+                )
+                or a
+            )
+        if (
+            site == "pure"
+            and card is a
+            and soup.select_one(".ranking-apk-item[data-dt-app]")
+        ):
+            continue
+        img = card.select_one("img")
+        icon = ""
+        if img:
+            for attr in ["data-src", "data-original", "src", "srcset"]:
+                value = img.get(attr, "").strip()
+                if value and not value.startswith("data:"):
+                    icon = urljoin(url, value.split()[0])
+                    if urlsplit(icon).scheme in ("http", "https"):
+                        break
+                    icon = ""
+        title = label(
+            card.select_one(
+                ".apk-games-card__title,.main-news-title,.mainb-title,.apk-title,.name,.app-name,h2,h3"
+            )
+        )
+        name = (
+            title
+            or a.get("title")
+            or (img and img.get("alt"))
+            or label(card.select_one("p"))
+            or next(a.stripped_strings, "")
+        )
+        name = re.sub(r"\s+(?:MOD APK|APKs?|XAPK)$", "", name.strip(), flags=re.I)
+        if not name or name.lower() in ("download", "下载", "安装", "install"):
+            continue
+        version = label(
+            card.select_one(
+                ".apk-games-card__version,.mainb-cat,.main-news-cat,.info-sdk span,.version,[itemprop=softwareVersion]"
+            )
+        )
+        if not version:
+            version = label(card.select_one(".info-sdk")).split(" by ")[0]
+        key = pkg or url
+        if key in rows and (rows[key]["icon_url"] or not icon):
+            continue
+        rows[key] = dict(
+            app_name=name,
+            package_name=pkg,
+            detail_url=url,
+            icon_url=icon,
+            version_name=version,
+            download_count=(
+                label(card.select_one(".download-count,.downloads,p:nth-of-type(2)"))
+                if site == "combo"
+                else ""
+            ),
+            updated_at=None,
+            _date=label(card.select_one(".apk-date,time,.update-date")),
+        )
+    return list(rows.values())
+
+
+def vision_package(soup):
+    for el in soup.select(
+        ".appinfo-package-name,.appinfo-package td,[data-package-name]"
+    ):
+        for v in (el.get("data-package-name", ""), label(el), el.get("title", "")):
+            if PACKAGE.fullmatch(v):
+                return v
+    for a in soup.select('a[href*="details"]'):
+        u = urlsplit(a["href"])
+        if (u.hostname == "play.google.com" and u.path == "/store/apps/details") or (
+            u.scheme == "market" and u.netloc == "details"
+        ):
+            pkg = parse_qs(u.query).get("id", [""])[0]
+            if PACKAGE.fullmatch(pkg):
+                return pkg
+    return ""
+
+
+def metadata(soup):
+    result = {}
+    for script in soup.select('script[type="application/ld+json"]'):
+        try:
+            data = json.loads(script.string or "")
+        except (ValueError, RecursionError):
+            continue
+        nodes = data if isinstance(data, list) else [data]
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            if isinstance(node.get("@graph"), list):
+                nodes.extend(node["@graph"])
+            for key in ("dateModified", "datePublished", "softwareVersion"):
+                if isinstance(node.get(key), str):
+                    result.setdefault(key, node[key])
+    return result
+
+
+def cached_link(site, package):
+    """Reuse a previously validated slug, never the cached version number."""
+    import sqlite3
+    from backend.db.database import get_connection
+
+    conn = get_connection()
+    try:
+        sources = {
+            "pure": ("apkpure", "apkpure"),
+            "combo": ("apkcombo", "apkcombo_trending"),
+            "vision": ("apkvision_new", "apkvision_updated"),
+        }
+        row = conn.execute(
+            "SELECT detail_url FROM daily_updates WHERE package_name=? AND source IN (?,?) ORDER BY id DESC LIMIT 1",
+            (package, *sources[site]),
+        ).fetchone()
+        if row and row[0]:
+            url = detail_link(row[0], site)
+            if site == "vision" or package_from_url(url) == package:
+                return url
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        conn.close()
+    return ""
+
+
+def exact_link(html, site, package):
+    soup = BeautifulSoup(html, "html.parser")
+    for a in soup.select("a[href]"):
+        url = detail_link(a["href"], site)
+        if url and package_from_url(url) == package:
+            return url
+    return ""

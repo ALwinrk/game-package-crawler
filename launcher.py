@@ -1,4 +1,4 @@
-"""游戏包名爬虫系统 v3.0 — 桌面启动器 (快速启动/关闭).
+"""游戏包名爬虫系统 v4.0.0 — 桌面启动器 (快速启动/关闭).
 
 双击运行: 启动后端服务 → 打开浏览器 → 等待退出 → 清理.
 """
@@ -113,30 +113,13 @@ def main():
     host = "127.0.0.1"
     port = 8000
 
-    # v3.5: 自动杀掉占用端口的旧进程
+    # v3.5: 避免关闭其他程序
     import socket as _socket
     _sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
     _in_use = _sock.connect_ex((host, port)) == 0
     _sock.close()
     if _in_use:
-        print(f"[启动] 端口 {port} 已被占用, 正在终止旧进程...")
-        if sys.platform == "win32":
-            import subprocess as _sp
-            try:
-                result = _sp.run(
-                    f'netstat -ano | findstr :{port} | findstr LISTENING',
-                    capture_output=True, text=True, shell=True,
-                )
-                for line in result.stdout.strip().split('\n'):
-                    parts = line.split()
-                    if parts and parts[-1].isdigit():
-                        pid = parts[-1]
-                        _sp.run(f'taskkill /F /PID {pid}', capture_output=True, shell=True)
-                        print(f"[启动] 已终止旧进程 PID={pid}")
-            except Exception:
-                pass
-        # 短暂等待端口释放
-        time.sleep(1.5)
+        raise RuntimeError("端口 8000 已被占用，请先关闭旧版或检查占用程序。")
 
     # v3.6: 等待端口可访问后再打开浏览器 (避免低配电脑 ERR_CONNECTION_REFUSED)
     def wait_for_port(h: str, p: int, timeout: float = 30.0) -> bool:
@@ -168,7 +151,7 @@ def main():
     # v3.0: 注册强制退出处理器
     _setup_exit_handler()
 
-    print(f"游戏包名爬虫系统 v3.8")
+    print(f"游戏包名爬虫系统 v4.0.0")
     print(f"启动服务: http://{host}:{port}")
     print(f"工作目录: {os.getcwd()}")
     print("-" * 50)
@@ -193,6 +176,14 @@ def main():
 
 
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        from backend.main import app
+        from backend.cron.update_tracker import _parse_apkcombo_html
+        assert app.version == "4.0.0"
+        assert (get_bundle_dir() / "frontend/dist/index.html").is_file()
+        assert _parse_apkcombo_html('<a href="/zh/demo/org.demo.game/">Demo</a>')[0]["package_name"] == "org.demo.game"
+        print("SELFTEST_OK_4.0.0")
+        sys.exit(0)
     try:
         main()
     except Exception as e:

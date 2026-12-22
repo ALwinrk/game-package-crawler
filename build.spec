@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec — 游戏包名爬虫系统 v3.8 单文件打包 (FastAPI + Vue3 + Chromium)."""
+"""PyInstaller spec — 游戏包名爬虫系统 v4.0.0 单文件打包 (FastAPI + Vue3 + Chromium)."""
 
 import os
 import sys
@@ -33,6 +33,12 @@ else:
             _chromium_src = _p
             break
 
+if not _chromium_src:
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        chrome = Path(pw.chromium.executable_path)
+        if chrome.is_file():
+            _chromium_src = str(chrome.parent)
 if _chromium_src:
     _datas.append((_chromium_src, "chromium"))
     print(f"[spec] Chromium bundled as 'chromium/' ({sum(f.stat().st_size for f in Path(_chromium_src).rglob('*') if f.is_file()) // (1024*1024)} MB)")
@@ -56,12 +62,22 @@ if _config_file.exists():
 
 # ── Analysis ────────────────────────────────────────────────
 
+from PyInstaller.utils.hooks import collect_all, copy_metadata
+_extra_bins, _extra_imports = [], []
+for package in ("curl_cffi", "scrapling", "browserforge", "patchright", "playwright"):
+    ds, bs, hs = collect_all(package)
+    _datas.extend(ds)
+    _extra_bins.extend(bs)
+    _extra_imports.extend(hs)
+for dist in ("scrapling","curl_cffi","slowapi","limits"):
+    _datas.extend(copy_metadata(dist))
+
 a = Analysis(
     [str(PROJ_ROOT / "launcher.py")],
     pathex=[str(PROJ_ROOT)],
-    binaries=[],
+    binaries=_extra_bins,
     datas=_datas,
-    hiddenimports=[
+    hiddenimports=_extra_imports + [
         # FastAPI + uvicorn
         "fastapi",
         "fastapi.middleware",
@@ -219,11 +235,12 @@ exe = EXE(
     a.zipfiles,
     a.datas,
     [],
-    name="游戏包名爬虫系统_v3.8",
+    name="游戏包名爬虫系统",
+    version=str(PROJ_ROOT / "win_version.txt"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=True,

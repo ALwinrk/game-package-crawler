@@ -79,7 +79,7 @@ async def lifespan(app: FastAPI):
     )
     logger = get_logger()
     logger.info("=" * 60)
-    logger.info("游戏包名爬虫系统 v3.0 启动中...")
+    logger.info("游戏包名爬虫系统 v4.0 启动中...")
     logger.info("=" * 60)
 
     # 数据库 (同步, 极快)
@@ -134,7 +134,7 @@ async def lifespan(app: FastAPI):
     if has_data:
         logger.info("已有缓存数据 ({} 条), 面板立即可用", count)
     else:
-        logger.info("数据库无缓存数据，请手动点击「全量刷新」开始爬取")
+        logger.info("无缓存，启动首次采集")
 
     logger.info("代理: {}", settings.proxy or "未配置")
     logger.info("启用站点: {}", ", ".join(settings.enabled_sites))
@@ -161,7 +161,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="游戏包名爬虫系统",
     description="Android APK 版本排查工具 — 后端 API",
-    version="3.8.0",
+    version="4.0.0",
     lifespan=lifespan,
 )
 
@@ -201,7 +201,7 @@ async def ready():
 
 FRONTEND_DIST = Path(__file__).parent.parent / "frontend" / "dist"
 
-if FRONTEND_DIST.exists():
+if (FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
     @app.get("/")
