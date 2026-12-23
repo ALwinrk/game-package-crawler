@@ -16,7 +16,20 @@ from playwright.sync_api import sync_playwright
 from backend.core.catalog import listings
 
 ROOT = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
-CHROME = ROOT / "chromium" / "chrome.exe"
+def browser_path():
+    for folder in (ROOT, ROOT.parent):
+        candidate = folder / "chromium" / "chrome.exe"
+        if candidate.is_file() and (folder == ROOT or (folder / "GamePackageCrawler.exe").is_file()):
+            return candidate, "同目录或正式版 Chromium"
+    for env in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        if os.getenv(env):
+            candidate = Path(os.environ[env]) / "Google/Chrome/Application/chrome.exe"
+            if candidate.is_file():
+                return candidate, "本机 Chrome（独立临时环境）"
+    return ROOT / "chromium" / "chrome.exe", "未找到完整浏览器"
+
+
+CHROME, ENGINE = browser_path()
 TARGETS = [
     ("Combo 最近更新", "https://apkcombo.com/zh/category/game/latest-updates/"),
     ("Pure 中文", "https://apkpure.net/cn/ranking/latest-updated-android-games"),
@@ -161,7 +174,8 @@ def selftest():
 
 
 def main():
-    log("游戏采集独立诊断 1.0 | 基于 v4.1.1 列表解析 | " + dt.datetime.now().astimezone().isoformat(timespec="seconds"))
+    log("游戏采集独立诊断 Lite 1.1 | 基于 v4.1.1 列表解析 | " + dt.datetime.now().astimezone().isoformat(timespec="seconds"))
+    log(ENGINE)
     log(platform.system() + " " + platform.release() + " / " + platform.machine())
     log("优先测试静默运行。遇到拒绝、验证或限流，本轮暂停对应域名。窗口测试会自动关闭。")
     log("测试仅统计列表字段，不请求详情。端口连通不代表规则命中或实际出口。")
@@ -192,7 +206,7 @@ def main():
                         log("Chromium " + browser.version)
                         run_mode(mode, browser, routes, paused)
             else:
-                log("缺少 chromium/chrome.exe，请完整解压")
+                log("请将诊断程序放在含 chromium/chrome.exe 的正式版目录，或安装 Chrome")
         except Exception as exc:
             log("模式运行失败 | " + reason(exc))
     log("\n诊断完成。请仅发送本次生成的诊断报告 TXT。")
