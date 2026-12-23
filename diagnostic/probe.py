@@ -651,6 +651,7 @@ def main():
 
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
+        sys.stdout.reconfigure(encoding="utf-8",errors="replace")
         import io, contextlib
 
         for index in (5, 7, 9):
