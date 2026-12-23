@@ -1,0 +1,42 @@
+name: Standalone Windows Diagnostic
+on:
+  push:
+    branches: [diagnostic/windows-standalone-411]
+    paths: ['diagnostic/**', '.github/workflows/diagnostic-only.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install tools and full Chromium
+        run: |
+          python -m pip install "pyinstaller>=6.10,<7" "playwright>=1.50,<2" beautifulsoup4 requests
+          if ($LASTEXITCODE) { exit 1 }
+          python -m playwright install --no-shell chromium
+      - name: Package diagnostic only
+        run: |
+          python -m PyInstaller --onefile --clean -p . --collect-all playwright --name GameCrawler-Diagnostic diagnostic/probe.py
+          if ($LASTEXITCODE) { exit 1 }
+          $chrome = python -c "from playwright.sync_api import sync_playwright; pw=sync_playwright().start(); print(pw.chromium.executable_path); pw.stop()"
+          if (!(Test-Path $chrome)) { throw 'No full Chromium' }
+          Copy-Item (Split-Path $chrome) dist/chromium -Recurse
+          Copy-Item diagnostic/README.txt dist/
+          Get-FileHash dist/GameCrawler-Diagnostic.exe | Format-List
+      - name: Verify packaged EXE in headless and headed Chromium with offline pages
+        run: |
+          ./dist/GameCrawler-Diagnostic.exe --self-test
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameCrawler-Diagnostic-Windows-x64
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error
