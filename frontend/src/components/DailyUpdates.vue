@@ -12,7 +12,7 @@
             <el-popover placement="bottom" :width="200" trigger="click">
               <template #reference>
                 <el-button size="small" round>
-                  📡 数据源 ({{ selectedSources.length }}/5)
+                  📡 数据源 ({{ selectedSources.length }}/7)
                 </el-button>
               </template>
               <div class="source-selector">
@@ -42,11 +42,23 @@
         </div>
       </template>
 
+      <div class="bridge-bar">
+        <el-tag :type="chrome.connected ? 'success' : 'warning'">{{ chrome.connected ? 'Chrome 已连接' : chrome.paired ? '等待 Chrome 重连' : '扩展未配对' }}</el-tag>
+        <span>任务 {{chrome.pending || 0}}</span>
+        <span v-if="chrome.paused?.length">暂停 {{chrome.paused.join('、')}}</span>
+        <el-button size="small" @click="pairChrome">复制配对码</el-button>
+        <details><summary>安装与诊断</summary>
+          <p>在 chrome://extensions 开启开发者模式，加载解压包中的 ChromeExtension 文件夹。点击扩展图标，粘贴本机配对码并保存。请勿分享配对码。</p>
+          <label>Pure 中文榜单 <input type="file" accept=".html,.htm" @change="importList($event,true)"></label>
+          <label>Combo {{comboTab==='popular'?'热门':'更新'}} <input type="file" accept=".html,.htm" @change="importList($event)"></label>
+        </details>
+      </div>
       <div class="collect-status">
         <div v-for="s in allSources" :key="s.value">
           <b>{{ s.label }}</b>
           <template v-if="health[s.value]">
             <strong :class="{problem:health[s.value].warning}">{{ health[s.value].state }}</strong>
+            <small>{{health[s.value].method}} · 原始 {{health[s.value].raw ?? "—"}}</small>
             <span>采集 {{ health[s.value].count }} · 新增 {{ health[s.value].new }}</span>
             <span v-if="health[s.value].pending">待确认 {{ health[s.value].pending }}</span>
             <small>上次成功 {{ health[s.value].last || '—' }}</small>
@@ -57,12 +69,9 @@
       </div>
       <el-tabs v-model="activeSource">
         <!-- APKPure -->
-        <el-tab-pane label="APKPure" name="apkpure">
-          <label style="font-size:12px">导入 APKPure 榜单 HTML
-            <input type="file" accept=".html,.htm" @change="importList($event, true)">
-          </label>
-          <div v-if="data.apkpure.length" class="table-grid">
-            <el-table v-for="(col, ci) in chunkItems(data.apkpure, 20)" :key="ci" :data="col" v-loading="loading" size="small" class="grid-table" empty-text="-">
+        <el-tab-pane v-for="tab in pureTabs" :key="tab.key" :label="tab.label" :name="tab.key">
+          <div v-if="tab.items.length" class="table-grid">
+            <el-table v-for="(col, ci) in chunkItems(tab.items, 20)" :key="ci" :data="col" v-loading="loading" size="small" class="grid-table" empty-text="-">
               <el-table-column label="" :width="fullWidth ? 52 : 40">
                 <template #default="{ row }">
                   <el-avatar v-if="row.icon_url" :src="row.icon_url" :size="fullWidth ? 48 : 36" shape="square" />
@@ -73,6 +82,8 @@
                 <template #default="{ row }">
                   <div class="game-name-cell">
                     <a v-if="row.detail_url" :href="row.detail_url" target="_blank" class="game-name-link">{{ row.app_name }}</a>
+                    <small v-if="row.sources">{{ row.sources }}</small>
+                    <small v-if="row.versions > 1" class="version-text">已记录 {{row.versions}} 个版本</small>
                         <span v-else class="game-name">{{ row.app_name }}</span>
                     <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
                   </div>
@@ -96,9 +107,6 @@
 
         <!-- APKCombo -->
         <el-tab-pane label="APKCombo" name="apkcombo">
-          <label style="font-size:12px">导入当前栏目 HTML 快照
-            <input type="file" accept=".html,.htm" @change="importList($event)">
-          </label>
           <el-tabs v-model="comboTab" type="card" size="small">
             <el-tab-pane label="🔥 热门" name="popular">
               <div v-if="data.apkcombo.length" class="table-grid">
@@ -249,12 +257,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, onUnmounted } from 'vue'
+import { computed, ref, reactive, onMounted, onUnmounted } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useAppStore } from '../stores/app'
 
 interface GameItem {
+  sources?: string
+  first_seen?: string
+  versions?: number
   app_name: string
   icon_url: string
   detail_url: string
@@ -266,6 +277,8 @@ interface GameItem {
 }
 
 interface DailyData {
+  apkpure_intl: GameItem[]
+  apkcombo_new: GameItem[]
   apkpure: GameItem[]
   apkcombo: GameItem[]
   apkcombo_trending: GameItem[]
@@ -280,13 +293,15 @@ const store = useAppStore()
 
 // v3.6: 数据源选择
 const allSources = [
-  { value: 'apkpure', label: 'APKPure' },
+  { value: 'apkpure', label: 'Pure 中文' },
+  { value: 'apkpure_intl', label: 'Pure 国际' },
+  { value: 'apkcombo_new', label: 'Combo 最新发布' },
   { value: 'apkcombo', label: 'APKCombo 热门' },
   { value: 'apkcombo_trending', label: 'APKCombo 最新更新' },
   { value: 'apkvision_updated', label: 'APKVision 最近更新' },
   { value: 'apkvision_new', label: 'APKVision 新游戏' },
 ]
-const STORAGE_KEY = 'daily_sources'
+const STORAGE_KEY = 'daily_sources_410'
 const savedSources = localStorage.getItem(STORAGE_KEY)
 const selectedSources = ref<string[]>(
   savedSources ? JSON.parse(savedSources) : allSources.map(s => s.value)
@@ -306,11 +321,38 @@ function clearSources() {
   persistSources()
 }
 const data = ref<DailyData>({
-  apkpure: [], apkcombo: [], apkcombo_trending: [],
+  apkpure_intl: [], apkcombo_new: [], apkpure: [], apkcombo: [], apkcombo_trending: [],
   apkvision_updated: [], apkvision_new: [],
   poll_interval: 300
 })
 const loading = ref(false)
+const chrome = ref<any>({})
+async function pairChrome() {
+  try {
+    const r = await fetch(store.apiBase+'/api/chrome/pair',{method:'POST',headers:{'X-Local-Pair':'1'}})
+    if(!r.ok) throw Error()
+    await navigator.clipboard.writeText((await r.json()).key)
+    ElMessage.success('已复制，请粘贴到扩展并保存')
+  } catch { ElMessage.error('请使用 127.0.0.1:8000 打开，并允许写入剪贴板') }
+}
+const pureTabs=computed(()=>{
+  const merged=new Map<string,GameItem>()
+  for(const src of allSources) {
+    for(const row of (data.value[src.value as keyof DailyData] as GameItem[])||[]){
+      const key=row.package_name||row.detail_url
+      const prev=merged.get(key)
+      merged.set(key,{...(prev?.version_name ? prev : row),sources:prev ? prev.sources+' · '+src.label : src.label})
+    }
+  }
+  const all=[...merged.values()].sort((x,y)=>(y.first_seen||'').localeCompare(x.first_seen||''))
+  return [
+    {key:'all',label:'全部游戏',items:all},
+    {key:'fresh',label:'首次发现 · 24h',items:all.filter(x=>x.first_seen && Date.now()-Date.parse(x.first_seen.replace(' ','T')+'Z')<86400000)},
+    {key:'apkpure',label:'APKPure 中文',items:data.value.apkpure},
+    {key:'apkpure_intl',label:'APKPure 国际',items:data.value.apkpure_intl||[]},
+    {key:'apkcombo_new',label:'Combo 最新发布',items:data.value.apkcombo_new||[]},
+  ]
+})
 const activeSource = ref('apkpure')
 const comboTab = ref('popular')
 async function importList(event: Event, pure = false) {
@@ -512,7 +554,9 @@ async function updateHealth() {
   try {
     const resp = await fetch(`${store.apiBase}/api/daily-updates/refresh-status`)
     if (!resp.ok) return
-    const next = (await resp.json()).details || {}
+    const status=await resp.json()
+    chrome.value=status.chrome||{}
+    const next = status.details || {}
     const changed = JSON.stringify(next) !== JSON.stringify(health.value)
     health.value = next
     if (changed && !loading.value) await fetchUpdates(true)
@@ -536,6 +580,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.bridge-bar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:12px; margin-bottom:12px; background:var(--el-fill-color-light); border-radius:10px; font-size:13px }
+.bridge-bar summary{cursor:pointer;color:var(--el-color-primary)}
 .collect-status { display:grid; grid-template-columns:repeat(auto-fit,minmax(148px,1fr)); gap:8px; margin:0 0 10px }
 .collect-status > div { background:var(--el-fill-color-light); border-radius:8px; padding:10px; font-size:12px; display:grid; gap:4px; overflow-wrap:anywhere }
 .collect-status strong { color:var(--el-color-success) }

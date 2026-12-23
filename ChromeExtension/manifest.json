@@ -1,0 +1,7 @@
+{
+ "manifest_version":3,"name":"游戏包名排查助手","version":"4.1.0","minimum_chrome_version":"120",
+ "permissions":["storage","scripting","alarms","webRequest"],
+ "host_permissions":["https://apkpure.net/*","https://apkcombo.com/*"],
+ "background":{"service_worker":"worker.js"},
+ "action":{"default_popup":"pair.html"}
+}

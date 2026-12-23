@@ -1,4 +1,4 @@
-name: Windows v4.0.3
+name: Windows v4.1.0
 on:
   push:
     branches: [main]
@@ -30,18 +30,44 @@ jobs:
         run: |
           $env:TEST_CHROMIUM = python -c "from playwright.sync_api import sync_playwright; pw=sync_playwright().start(); print(pw.chromium.executable_path); pw.stop()"
           if (!(Test-Path $env:TEST_CHROMIUM)) { throw "Chromium missing" }
+          node --check ChromeExtension/worker.js
+          if ($LASTEXITCODE -ne 0) { throw "Extension syntax" }
+          $env:RUN_EXTENSION = "1"
           python -m pytest -q
       - run: python -m PyInstaller --clean --noconfirm build.spec
       - name: Self-test Windows executable
         run: |
           $exe = (Get-Item 'dist/*.exe').FullName
-          if ((Get-Item $exe).VersionInfo.ProductVersion -ne '4.0.3') { throw "Version mismatch" }
+          if ((Get-Item $exe).VersionInfo.ProductVersion -ne '4.1.0') { throw "Version mismatch" }
           & $exe --self-test --check-combo
           if ($LASTEXITCODE -ne 0) { throw "Self-test failed" }
+      - name: Bundle Windows and Chrome
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib, json, zipfile
+          exe, = Path("dist").glob("*.exe")
+          assert json.loads(Path("ChromeExtension/manifest.json").read_text(encoding="utf8"))["version"] == "4.1.0"
+          dest = Path("GamePackageCrawler-v4.1.0-Windows.zip")
+          with zipfile.ZipFile(dest,"w",zipfile.ZIP_DEFLATED,compresslevel=1) as z:
+              z.write(exe,"GamePackageCrawler.exe")
+              for name in ("INSTALL.txt","Check.cmd","RELEASE-v4.1.0.md"):
+                  z.write(name)
+              for name in ("worker.js","manifest.json","pair.js","pair.html"):
+                  z.write(Path("ChromeExtension")/name)
+          with zipfile.ZipFile(dest) as z:
+              assert len(z.namelist())==8 and z.testzip() is None
+          with dest.open("rb") as f:
+              checksum=hashlib.file_digest(f,"sha256").hexdigest()
+          print(checksum)
+          Path("SHA256SUMS.txt").write_text(checksum+"  "+dest.name+chr(10))
       - uses: actions/upload-artifact@v4
         with:
-          name: Windows-v4.0.3
-          path: dist/*.exe
+          name: Windows-v4.1.0
+          compression-level: 0
+          path: |
+            GamePackageCrawler-v4.1.0-Windows.zip
+            SHA256SUMS.txt
           if-no-files-found: error
   release:
     needs: build
@@ -53,7 +79,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Windows-v4.1.0
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v4.0.3 || gh release create v4.0.3 --target "$GITHUB_SHA" --title '游戏包名排查系统 v4.0.3' --notes-file RELEASE-v4.0.3.md
+          sha256sum -c SHA256SUMS.txt
+          gh release create v4.1.0 GamePackageCrawler-v4.1.0-Windows.zip SHA256SUMS.txt --target "$GITHUB_SHA" --title '游戏包名排查系统 v4.1.0' --notes-file RELEASE-v4.1.0.md

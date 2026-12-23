@@ -1,8 +1,8 @@
-# 游戏包名排查系统 v4.0.3
+# 游戏包名排查系统 v4.1.0
 
-[正式发布页](https://github.com/ALwinrk/game-package-crawler/releases/tag/v4.0.3) · [本版更新](RELEASE-v4.0.3.md) · [版本总历史](版本总历史.md) · [使用说明](使用说明.md)
+[正式发布页](https://github.com/ALwinrk/game-package-crawler/releases/tag/v4.1.0) · [本版更新](RELEASE-v4.1.0.md) · [版本总历史](版本总历史.md) · [使用说明](使用说明.md)
 
-**v4.0.3**　APKCombo 热门、最新更新和包名排查使用 Chromium 加载页面。网站拒绝访问时会暂停请求，浏览器渲染不保证解除 403。
+**v4.1.0**　[安装和配对说明](INSTALL.txt) · Chrome 自动采集、Pure 双语榜单、Combo 最新发布、精确包名排查。历史版本说明中的内置采集方式适用于未配对模式。
 
 Android APK 版本排查工具 — FastAPI + Vue 3 前后端分离架构。支持 6 大站点/数据源并发查询、实时更新游戏面板（APKPure/APKCombo/APKVision）、版本对比、内置异步下载（断点续传+重试+架构识别）、Excel 批量处理、记忆化输入、动态系统公告。
 
@@ -317,6 +317,7 @@ build_exe.bat
 
 | 版本 | 主要变更 |
 |------|----------|
+| [v4.1.0](RELEASE-v4.1.0.md) | 2026-12-23 · Chrome 自动采集、双语榜单、最新发布与精确搜索 |
 | [v4.0.3](RELEASE-v4.0.3.md) | 2026-12-22 · APKCombo 接入 Chromium，面板增加版本列，搜索核对完整包名 |
 | [v4.0.2](RELEASE-v4.0.2.md) | 2026-12-22 · 自动读取系统代理、单包及批量查询修复、APKPure 列表导入、界面版本统一 |
 | [v4.0.0](RELEASE-v4.0.0.md) | 2026-12-22 · 重构三站采集，增加分站状态、双站去重和 HTML 导入，修复 SQLite 失败记录，支持 Windows 自动构建与自检 |

@@ -49,7 +49,13 @@ def label(el):
 def listings(html, site):
     soup = BeautifulSoup(html, "html.parser")
     rows = {}
-    for a in soup.select("a[href]"):
+    for noise in soup.select(".ak-sugg,[role=listbox],.dt-pre-register-games,.dt-latest-updated-android-apps,.dt-popular-android-apps"):
+        noise.decompose()
+    selectors={"combo":"a.nu-category-app,a.ak-tile","pure":".ranking-apk-item .apk-title,.dt-latest-updated-android-games a.apk-item"}
+    nodes=soup.select(selectors[site]) if site in selectors else []
+    for a in nodes or soup.select("a[href]"):
+        if not a.has_attr("href"):
+            continue
         if a.find_parent(["nav", "aside", "header", "footer"]) or a.find_parent(
             class_=["search-history", "search-suggest", "suggestions"]
         ):
@@ -59,6 +65,8 @@ def listings(html, site):
             continue
         pkg = package_from_url(url) or ""
         card = a.find_parent(attrs={"data-dt-app": pkg}) if pkg else None
+        if site=="pure" and (a.get("data-dt-pkg",pkg)!=pkg or (a.find_parent(attrs={"data-dt-app":True}) and not card)):
+            continue
         if not card:
             card = (
                 a.find_parent(
@@ -81,7 +89,7 @@ def listings(html, site):
         img = card.select_one("img")
         icon = ""
         if img:
-            for attr in ["data-src", "data-original", "src", "srcset"]:
+            for attr in ["data-src", "data-original", "srcset", "src"]:
                 value = img.get(attr, "").strip()
                 if value and not value.startswith("data:"):
                     icon = urljoin(url, value.split()[0])
@@ -90,7 +98,7 @@ def listings(html, site):
                     icon = ""
         title = label(
             card.select_one(
-                ".apk-games-card__title,.main-news-title,.mainb-title,.apk-title,.name,.app-name,h2,h3"
+                ".nu-category-app-copy strong,.ak-tile__n,.apk-games-card__title,.main-news-title,.mainb-title,.apk-title,.name,.app-name,h2,h3"
             )
         )
         name = (
@@ -105,7 +113,7 @@ def listings(html, site):
             continue
         version = label(
             card.select_one(
-                ".apk-games-card__version,.mainb-cat,.main-news-cat,.info-sdk span,.version,[itemprop=softwareVersion]"
+                ".nu-category-version,.apk-games-card__version,.mainb-cat,.main-news-cat,.info-sdk span,.version,[itemprop=softwareVersion]"
             )
         )
         if not version:
@@ -128,7 +136,7 @@ def listings(html, site):
             if not name:
                 continue
         key = pkg or url
-        if key in rows and (rows[key]["icon_url"] or not icon):
+        if key in rows and (rows[key]["version_name"] or not version) and (rows[key]["icon_url"] or not icon):
             continue
         rows[key] = dict(
             app_name=name,

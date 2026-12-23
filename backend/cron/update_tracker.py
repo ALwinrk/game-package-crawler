@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from backend.core import bridge, storefront
 from curl_cffi import requests
 from backend.core.catalog import (
     listings,
@@ -191,7 +192,7 @@ def parse_rows(html, site):
     result = []
     for row in rows:
         row["updated_at"] = date_of(row.pop("_date"))
-        if site != "vision" and any(
+        if site != "vision" and not any(marker in html for marker in ("nu-category-app","ak-tile","ranking-apk-item","dt-latest-updated-android-games")) and any(
             k in row["app_name"].lower() for k in _GAME_EXCLUDE_KEYWORDS
         ):
             continue
@@ -349,6 +350,8 @@ def endpoints(source, limited=False):
 
 SOURCES = (
     "apkpure",
+    "apkpure_intl",
+    "apkcombo_new",
     "apkcombo",
     "apkcombo_trending",
     "apkvision_updated",
@@ -359,6 +362,9 @@ LOCKS = {s: asyncio.Lock() for s in SOURCES}
 
 
 async def collect(source, stats, full_refresh=False):
+    if source.startswith(("apkpure","apkcombo")) and (bridge.paired.exists() or source in ("apkpure_intl","apkcombo_new")):
+        return await storefront.panel(source,stats,full_refresh)
+    stats["method"]="内置 Chromium" if source.startswith("apkcombo") else "HTTP"
     rows, errors = {}, []
     successes = 0
     cache = {}
@@ -492,6 +498,11 @@ async def save_incremental(source: str, items: list[dict]) -> None:
         try:
             conn.execute("BEGIN")
             for item in valid:
+                if not item["package_name"].startswith("@"):
+                    conn.execute("INSERT OR IGNORE INTO discoveries(pkg) VALUES(?)",(item["package_name"],))
+                    if item.get("version_name"):
+                        conn.execute("INSERT OR IGNORE INTO panel_history(source,pkg,version) VALUES(?,?,?)",
+                                     (source,item["package_name"],item["version_name"]))
                 if source.startswith("apkvision") and not item[
                     "package_name"
                 ].startswith("@"):
@@ -499,13 +510,14 @@ async def save_incremental(source: str, items: list[dict]) -> None:
                         "DELETE FROM daily_updates WHERE source=? AND detail_url=? AND package_name LIKE '@%'",
                         (source, item["detail_url"]),
                     )
-                if not item.get("updated_at") or not item.get("version_name"):
+                if not item.get("updated_at") or not item.get("version_name") or not item.get("version_code"):
                     previous = conn.execute(
                         "SELECT updated_at,version_name,version_code FROM daily_updates WHERE source=? AND package_name=?",
                         (source, item["package_name"]),
                     ).fetchone()
                     if previous:
-                        item["updated_at"] = item.get("updated_at") or previous[0]
+                        if not item.get("version_name") or item.get("version_name")==previous[1]:
+                            item["updated_at"] = item.get("updated_at") or previous[0]
                         if (
                             not item.get("version_name")
                             or item.get("version_name") == previous[1]
@@ -566,6 +578,11 @@ async def save_updates(source: str, items: list[dict]) -> None:
             conn.execute("BEGIN")
             conn.execute("DELETE FROM daily_updates WHERE source = ?", (source,))
             for item in valid:
+                if not item["package_name"].startswith("@"):
+                    conn.execute("INSERT OR IGNORE INTO discoveries(pkg) VALUES(?)",(item["package_name"],))
+                    if item.get("version_name"):
+                        conn.execute("INSERT OR IGNORE INTO panel_history(source,pkg,version) VALUES(?,?,?)",
+                                     (source,item["package_name"],item["version_name"]))
                 if source.startswith("apkvision") and not item[
                     "package_name"
                 ].startswith("@"):
@@ -710,7 +727,10 @@ async def fetch_source_with_circuit_breaker(source, full_refresh=False):
         )
         STATUS[source] = stats
         try:
-            if not full_refresh and await is_circuit_open(source):
+            if source.startswith(("apkpure","apkcombo")) and not bridge.session and (bridge.paired.exists() or source in ("apkpure_intl","apkcombo_new")):
+                stats.update(state="等待扩展",warning="打开 Chrome 并完成配对")
+                return
+            if not full_refresh and not (bridge.session and source.startswith(("apkpure","apkcombo"))) and await is_circuit_open(source):
                 stats.update(
                     state="暂停重试",
                     warning="连续失败，30 分钟后自动重试，可手动全量刷新",
@@ -720,10 +740,11 @@ async def fetch_source_with_circuit_breaker(source, full_refresh=False):
             existing = _load_existing_packages(source)
             fresh = sum(r["package_name"] not in existing for r in items)
             if items:
-                if full_refresh and not stats.get("warning"):
+                if full_refresh and not stats.get("warning") and not source.startswith(("apkpure","apkcombo")):
                     await save_updates(source, items)
                 else:
                     await save_incremental(source, items)
+            logger.info("{} {} 原始 {} 合并 {} 新增 {}",source,stats.get("method"),stats.get("raw",len(items)),len(items),fresh)
             await record_success(source)
             stats.update(
                 state=(

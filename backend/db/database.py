@@ -132,7 +132,15 @@ def init_db() -> None:
         )
     """)
 
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS chrome_links(source TEXT,pkg TEXT,url TEXT,PRIMARY KEY(source,pkg));
+        CREATE TABLE IF NOT EXISTS discoveries(pkg TEXT PRIMARY KEY,first_seen TEXT DEFAULT CURRENT_TIMESTAMP);
+        INSERT OR IGNORE INTO discoveries(pkg,first_seen)
+        SELECT package_name,min(fetched_at) FROM daily_updates WHERE package_name NOT LIKE '@%' GROUP BY package_name;
+        CREATE TABLE IF NOT EXISTS panel_history(source TEXT,pkg TEXT,version TEXT,seen TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(source,pkg,version));
+    """)
     conn.commit()
+
 
 
 def close_db() -> None:

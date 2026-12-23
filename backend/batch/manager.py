@@ -138,6 +138,8 @@ class BatchManager:
                     return idx, None
 
                 try:
+                    from backend.core import bridge
+                    bridge.priority.set(1)
                     result = await query_fast(pkg, ev, evc)
                 except Exception as e:
                     logger.warning("批量任务行 {} 失败: {} — {}", idx + 1, pkg, e)
@@ -306,6 +308,13 @@ class BatchManager:
                               "not_found": "未找到", "error": "错误"}.get(r.compare_status.value, r.compare_status.value) if r else "-"),
         ]
 
+        for site in ("APKPure","APKPure 国际","APKCombo"):
+            def state(r, pkg, site=site):
+                info=r.results.get(site) if r else None
+                if not info:
+                    return "-"
+                return " · ".join(str(x) for x in (info.listing or ("已收录" if info.ok else "待确认"),info.version,info.error) if x)
+            columns.append((site+" 排查",[site+" 排查"],32,state))
         # 构建结果映射（优先用内存中的 results，否则从临时文件加载）
         result_map: dict[str, FetchResult] = {}
         if task.results:
@@ -363,9 +372,12 @@ class BatchManager:
             for ci, (_, _, _, getter) in enumerate(columns):
                 if isinstance(r, dict):
                     # 从临时文件加载的 dict 格式，手动取值
-                    if ci == 0:
+                    if columns[ci][0].endswith(" 排查"):
+                        entry=r.get("results",{}).get(columns[ci][0][:-3],{})
+                        val=" · ".join(str(x) for x in (entry.get("listing") or "待确认",entry.get("version"),entry.get("error")) if x)
+                    elif columns[ci][0]=="排查时间":
                         val = datetime.now().strftime("%Y-%m-%d %H:%M")
-                    elif ci == 1:
+                    elif columns[ci][0]=="当前后台版本号(vc)":
                         val = str(r.get("best_version_code", "-")) or "-"
                     else:
                         s = r.get("compare_status", "")

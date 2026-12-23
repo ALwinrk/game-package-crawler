@@ -19,11 +19,14 @@ class ApkcomboScraper(BaseScraper):
     name = "APKCombo"
 
     async def fetch(self, package):
+        from backend.core import bridge, storefront
+        if bridge.paired.exists():
+            return await storefront.search(self.name,package)
         if not PACKAGE.fullmatch(package):
             return ApkInfo(self.name, package, error="包名格式错误")
         cached = cached_link("combo", package)
         candidates = [cached] if cached else []
-        candidates.append(f"https://apkcombo.com/search?q={package}")
+        candidates.append(f"https://apkcombo.com/zh/search/{package}")
         error = "APKCombo 搜索没有匹配完整包名的详情链接"
         for url in candidates:
             try:

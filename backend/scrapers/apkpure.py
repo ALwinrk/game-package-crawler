@@ -21,6 +21,9 @@ class ApkpureScraper(BaseScraper):
     name = "APKPure"
 
     async def fetch(self, package: str) -> ApkInfo:
+        from backend.core import bridge, storefront
+        if bridge.paired.exists():
+            return await storefront.search(self.name,package)
         if not PACKAGE.fullmatch(package):
             return ApkInfo(self.name, package, error="包名格式错误")
         cached = cached_link("pure", package)

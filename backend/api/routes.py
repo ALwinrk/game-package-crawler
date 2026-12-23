@@ -52,6 +52,14 @@ async def test_proxy():
     from backend.core.network import display
     from backend.core.http_client import http_get
     async def check(name,url):
+        from backend.core import bridge, storefront
+        if bridge.paired.exists() and name in ("APKPure","APKPure 国际","APKCombo"):
+            try:
+                _,html=await bridge.load(url,"list")
+                storefront.section(html,"apkcombo" if name=="APKCombo" else "apkpure")
+                return name,"Chrome 扩展正常"
+            except Exception as exc:
+                return name,str(exc)[:100] or "超时"
         if name=="APKCombo":
             from backend.core.combo import render
             from backend.core.catalog import listings
@@ -66,12 +74,13 @@ async def test_proxy():
         return name, f"HTTP {status}" if status else html[:64]
     checks = await asyncio.gather(*(check(name,url) for name,url in {
         "APKPure":"https://apkpure.net/cn/ranking/latest-updated-android-games",
+        "APKPure 国际":"https://apkpure.net/ranking/latest-updated-android-games",
         "APKCombo":"https://apkcombo.com/zh/category/game/",
         "Google Play":"https://play.google.com/store/apps/details?id=com.aniplex.fategrandorder",
         "APKVision":"https://apkvision.org/games/",
         "APKMirror":"https://www.apkmirror.com/"
     }.items()))
-    return {"ok":all(v in ("HTTP 200","Chromium 页面正常") for _,v in checks),"checks":dict(checks),"route":display("https://apkpure.net/")}
+    return {"ok":all(v in ("HTTP 200","Chromium 页面正常","Chrome 扩展正常") for _,v in checks),"checks":dict(checks),"route":display("https://apkpure.net/")}
 
 
 # ── 爬取 ───────────────────────────────────────────────────
@@ -186,6 +195,9 @@ async def _do_fetch(data: dict[str, Any], query_fn) -> dict:
     force = data.get("force", False)
     save_memo = data.get("save_memo", False)
 
+    if data.get("batch"):
+        from backend.core import bridge
+        bridge.priority.set(1)
     result = await query_fn(package, expected_version, expected_version_code, force=force)
 
     if save_memo and result.best_version:
@@ -655,13 +667,15 @@ async def daily_updates(
     conn = _get_conn()
     try:
         result: dict = {}
-        for src in ("apkpure", "apkcombo", "apkcombo_trending", "apkvision_updated", "apkvision_new"):
+        for src in ("apkpure", "apkpure_intl", "apkcombo_new", "apkcombo", "apkcombo_trending", "apkvision_updated", "apkvision_new"):
             if source and source != src:
                 continue
             src_limit = _display_limits.get(src, limit)
             sql = (
                 "SELECT app_name, icon_url, detail_url, package_name, "
-                "download_count, version_name, version_code, updated_at "
+                "download_count, version_name, version_code, updated_at, "
+                "(SELECT first_seen FROM discoveries WHERE pkg=package_name) AS discovered, "
+                "(SELECT count(*) FROM panel_history h WHERE h.pkg=package_name AND h.source=daily_updates.source) AS versions "
                 "FROM daily_updates WHERE source = ? "
                 "ORDER BY COALESCE(updated_at, date(fetched_at)) DESC, id DESC LIMIT ?"
             )
@@ -669,6 +683,8 @@ async def daily_updates(
             result[src] = [
                 {
                     "app_name": r["app_name"],
+                    "first_seen": r["discovered"] or "",
+                    "versions": r["versions"],
                     "icon_url": r["icon_url"] or "",
                     "detail_url": r["detail_url"] or "",
                     "package_name": "" if r["package_name"].startswith("@") else r["package_name"],
@@ -696,7 +712,7 @@ async def daily_updates(
 # ── 刷新状态 (v3.5: fire-and-forget / v3.6: per-source 锁定) ──
 _refreshing_sources: set[str] = set()
 _refresh_lock = asyncio.Lock()
-_ALL_SOURCES = {"apkpure", "apkcombo", "apkcombo_trending", "apkvision_updated", "apkvision_new"}
+_ALL_SOURCES = {"apkpure", "apkpure_intl", "apkcombo_new", "apkcombo", "apkcombo_trending", "apkvision_updated", "apkvision_new"}
 
 
 @router.post("/daily-updates/refresh")
@@ -770,7 +786,8 @@ async def refresh_status():
     """查询刷新任务是否正在运行."""
     from backend.cron.update_tracker import STATUS
     active = _refreshing_sources | {k for k,v in STATUS.items() if v["state"] == "采集中"}
-    return {"running": bool(active), "sources": sorted(active), "details": STATUS}
+    from backend.core import bridge
+    return {"chrome":bridge.status(),"running": bool(active), "sources": sorted(active), "details": STATUS}
 
 
 def _parse_sources(body: dict[str, Any] | None) -> list[str]:
@@ -909,5 +926,6 @@ async def import_combo(file: UploadFile = File(...), source: str = "apkcombo_tre
         raise HTTPException(422, "单页不能超过 500 条")
     async with tracker.LOCKS[source]:
         await tracker.save_incremental(source, rows)
+        tracker.STATUS[source]=dict(state="手动导入",method="HTML",count=len(rows),new=0)
         tracker.set_last_modified(datetime.now(timezone.utc))
     return {"count": len(rows)}

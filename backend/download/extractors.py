@@ -105,7 +105,8 @@ async def extract_apkpure_links(detail_url: str, package: str = "", version: str
     slug = _extract_slug_from_url(detail_url)
     if not slug:
         return []
-    dl_url = f"https://apkpure.net/cn/{slug}/{package}/download"
+    locale = "cn/" if "/cn/" in detail_url else ""
+    dl_url = f"https://apkpure.net/{locale}{slug}/{package}/download"
     logger.info("APKPure 浏览器下载页: {}", dl_url)
     return [DownloadVariant(url=dl_url, arch="unknown", source="APKPure")]
 
@@ -196,6 +197,8 @@ def get_download_page_url(source: str, detail_url: str, package: str = "", versi
     """根据来源生成浏览器下载页 URL（用户手动下载）."""
     slug = _extract_slug_from_url(detail_url)
     ver = version or "latest"
+    if source == "APKPure 国际":
+        return f"https://apkpure.net/{slug}/{package}/download" if slug else detail_url
     if source == "APKPure":
         if slug:
             return f"https://apkpure.net/cn/{slug}/{package}/download"
@@ -216,6 +219,7 @@ def get_download_page_url(source: str, detail_url: str, package: str = "", versi
 
 EXTRACTOR_MAP: dict[str, callable] = {
     "APKPure": extract_apkpure_links,
+    "APKPure 国际": extract_apkpure_links,
     "APKCombo": extract_apkcombo_links,
     "APKMirror": extract_apkmirror_links,
     "APKVision": extract_apkvision_links,

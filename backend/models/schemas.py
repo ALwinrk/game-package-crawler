@@ -32,6 +32,8 @@ class ApkInfo:
     app_name: str | None = None              # 游戏中文名 (v2.5)
     whats_new: str | None = None             # 更新内容 (v2.5)
 
+    listing: str | None = None
+
     @property
     def ok(self) -> bool:
         return bool(self.version) and self.error is None
@@ -39,6 +41,7 @@ class ApkInfo:
     def to_dict(self) -> dict[str, Any]:
         return {
             "source": self.source,
+            "listing": self.listing,
             "package": self.package,
             "version": self.version,
             "version_code": self.version_code,

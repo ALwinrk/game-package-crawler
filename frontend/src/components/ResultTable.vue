@@ -1,5 +1,9 @@
 <template>
-  <div class="result-table" v-for="(result, idx) in store.results" :key="result.package || idx" :style="{ animationDelay: `${idx * 0.08}s` }">
+  <div v-if="store.results.length" style="display:flex;gap:12px;margin:12px 0;flex-wrap:wrap">
+    <el-select v-model="filter" style="width:175px"><el-option v-for="opt in ['全部结果','有查询异常','有版本差异','有未找到','已收录']" :key="opt" :value="opt"/></el-select>
+    <el-button :disabled="store.loading || !failed.length" @click="retry">重试异常包名 ({{failed.length}})</el-button>
+  </div>
+  <div class="result-table" v-for="(result, idx) in visible" :key="result.package || idx" :style="{ animationDelay: `${idx * 0.08}s` }">
     <el-card shadow="never" class="result-card animate-fade-in-up">
       <!-- 摘要 -->
       <template #header>
@@ -55,7 +59,7 @@
       >
         <el-table-column prop="source" label="数据源" width="130">
           <template #default="{ row }">
-            <span class="source-name">{{ row.source }}</span>
+            <span class="source-name">{{ row.source === 'APKPure' ? 'APKPure 中文' : row.source }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="version" label="版本名" width="120">
@@ -79,8 +83,9 @@
         <el-table-column prop="file_size" label="大小" width="90" />
         <el-table-column prop="error" label="状态" min-width="180">
           <template #default="{ row }">
+            <el-tag v-if="row.listing" :type="row.listing==='已收录'?'success':'info'" size="small">{{row.listing}}{{row.listing==='已收录' && !row.version?' · 版本未知':''}}</el-tag>
             <el-tag v-if="row.error" type="danger" size="small" effect="plain" round>{{ row.error }}</el-tag>
-            <el-tag v-else type="success" size="small" effect="plain" round>✅ OK</el-tag>
+            <el-tag v-else-if="!row.listing" type="success" size="small" effect="plain" round>✅ OK</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="240" fixed="right">
@@ -88,7 +93,7 @@
             <!-- 按钮 1: 中文站详情页 -->
             <el-tooltip
               v-if="row.detail_url"
-              :content="'打开 ' + row.source + ' 中文详情页'"
+              :content="'打开 ' + row.source + ' 详情页'"
               placement="top"
             >
               <el-button
@@ -142,12 +147,33 @@
 </template>
 
 <script setup lang="ts">
+import {computed,ref} from 'vue'
 import { Download, VideoPlay } from '@element-plus/icons-vue'
 import { useAppStore, type FetchResult, type SourceResult } from '../stores/app'
 import { ElMessage } from 'element-plus'
 
 const store = useAppStore()
 
+const filter=ref('全部结果')
+const failed=computed(()=>store.results.filter(r=>r.error||Object.values(r.results).some(x=>x.error)))
+const visible=computed(()=>store.results.filter(r=>{
+  const sources=Object.values(r.results)
+  switch(filter.value){
+    case '有查询异常':return failed.value.includes(r)
+    case '有版本差异':return new Set(sources.map(x=>x.version).filter(Boolean)).size>1
+    case '有未找到':return sources.some(x=>x.listing==='未找到')
+    case '已收录':return sources.some(x=>x.listing==='已收录'||x.version)
+    default:return true
+  }
+}))
+async function retry(){
+  const before=[...store.results]
+  const ids=failed.value.map(x=>x.package)
+  if(ids.length===1) await store.doFetch(ids[0])
+  else await store.doFetchBatch(ids)
+  const changed=new Map(store.results.map(x=>[x.package,x]))
+  store.results=before.map(x=>changed.get(x.package)||x)
+}
 interface RowData extends SourceResult {
   _extracting?: boolean
 }
@@ -159,7 +185,7 @@ function getSourceRows(result: FetchResult): RowData[] {
 function statusLabel(s: string): string {
   const map: Record<string, string> = {
     matched: '✅ 已匹配', newer: '🆕 有新版本', older: '📦 版本较旧',
-    not_found: '❌ 未找到', error: '💥 错误',
+    not_found: '❌ 未找到', error: '版本待确认',
   }
   return map[s] || s
 }
@@ -180,11 +206,6 @@ function openDetailUrl(url: string, source: string) {
   if (source === 'Google Play') {
     if (!finalUrl.includes('hl=')) {
       finalUrl += (finalUrl.includes('?') ? '&' : '?') + 'hl=zh_CN'
-    }
-  } else if (source === 'APKPure') {
-    if (!finalUrl.includes('apkpure.com/cn/') && !finalUrl.includes('apkpure.net/cn/')) {
-      finalUrl = finalUrl.replace('apkpure.com/', 'apkpure.com/cn/')
-      finalUrl = finalUrl.replace('apkpure.net/', 'apkpure.com/cn/')
     }
   } else if (source === 'APKCombo') {
     if (!finalUrl.includes('/zh/')) {

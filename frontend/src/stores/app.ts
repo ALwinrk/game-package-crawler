@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 
 export interface SourceResult {
+  listing?: string
   source: string
   package: string
   version: string | null
@@ -160,6 +161,7 @@ export const useAppStore = defineStore('app', () => {
           expected_version: expectedVersion.value || null,
           expected_version_code: expectedVersionCode.value || null,
           save_memo: true,
+          force: forceLive.value,
         }),
         signal,
       })
@@ -187,39 +189,37 @@ export const useAppStore = defineStore('app', () => {
   }
 
   // 批量查询多个包名
+  const paused = ref(false)
+  const batchRunning = ref(false)
+  const forceLive = ref(true)
   async function doFetchBatch(packageNames: string[]) {
-    // 取消上一个未完成的请求，防止旧响应覆盖新结果
-    if (abortController) {
-      abortController.abort()
-    }
+    abortController?.abort()
     abortController = new AbortController()
     const signal = abortController.signal
-
-    loading.value = true
+    const mode = fetchMode.value
+    const endpoint = mode === 'fast' ? '/api/fetch' : '/api/fetch/'+mode
+    const expected = {expected_version: expectedVersion.value || null, expected_version_code: expectedVersionCode.value || null}
+    loading.value = batchRunning.value = true
+    paused.value = false
     results.value = []
     try {
-      const resp = await fetch(`${apiBase.value}/api/fetch/batch`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          packages: packageNames.map(p => ({
-            package: p,
-            expected_version: expectedVersion.value || null,
-            expected_version_code: expectedVersionCode.value || null,
-          })),
-          mode: 'fast',
-        }),
-        signal,
-      })
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-      const data = await resp.json()
-      results.value = (data.results || []) as FetchResult[]
-    } catch (e: any) {
-      if (e.name === 'AbortError') return  // 被取消的请求静默忽略
-      console.error('[batchFetch]', e)
-      results.value = []
+      for (const pkg of new Set(packageNames)) {
+        while(paused.value && !signal.aborted) await new Promise(r=>setTimeout(r,250))
+        if(signal.aborted) break
+        try {
+          const resp=await fetch(apiBase.value+endpoint,{
+            method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({package:pkg,...expected,force:forceLive.value,batch:true}),signal
+          })
+          if(!resp.ok) throw Error('HTTP '+resp.status)
+          results.value.push(await resp.json())
+        }catch(e){
+          if(signal.aborted) break
+          results.value.push({package:pkg,results:{},compare_status:'error',error:String(e)} as FetchResult)
+        }
+      }
     } finally {
-      loading.value = false
+      batchRunning.value = loading.value = paused.value = false
     }
   }
 
@@ -284,7 +284,7 @@ export const useAppStore = defineStore('app', () => {
     darkMode, initDarkMode, toggleDark,
     // 业务
     activeTab, loading, packageInput, expectedVersion, expectedVersionCode,
-    fetchMode, results, batchTaskId, batchProgress, batchTotal,
+    paused, batchRunning, forceLive, fetchMode, results, batchTaskId, batchProgress, batchTotal,
     downloadTasks, apiBase,
     latestResult,
     doFetch, doFetchBatch, checkMemo, saveMemo, submitDownload, refreshDownloads, extractLinks, connectGlobalWs,

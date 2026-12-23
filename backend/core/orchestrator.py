@@ -72,6 +72,12 @@ def _get_scrapers(from_group: dict[str, type[BaseScraper]]) -> list[BaseScraper]
         cls = from_group.get(name)
         if cls:
             enabled.append(cls())
+            if name=="apkpure":
+                from backend.core import bridge
+                if bridge.paired.exists():
+                    intl=cls()
+                    intl.name="APKPure 国际"
+                    enabled.append(intl)
     return enabled
 
 
@@ -100,7 +106,7 @@ async def _fetch_scrapers(
                 for attempt in range(settings.retry_times + 1):
                     result = await scraper.fetch(package)
                     if (
-                        result.ok
+                        result.ok or result.listing
                         or attempt == settings.retry_times
                         or any(x in (result.error or "") for x in ("403", "429", "404", "验证页面", "ERR_CERT_", "Chromium 未能启动"))
                     ):
@@ -216,9 +222,11 @@ def _build_fetch_result(
     else:
         compare_status = vn_status
 
+    if compare_status==CompareStatus.NOT_FOUND and any(x.error or x.listing in ("已匹配","已收录") for x in results.values()):
+        compare_status=CompareStatus.ERROR
     # ── 聚合 app_name 和 whats_new (v2.6) ──
     # app_name 优先级: Google Play > APKPure > APKCombo
-    name_priority = ["Google Play", "APKPure", "APKCombo"]
+    name_priority = ["Google Play", "APKPure", "APKPure 国际", "APKCombo"]
     best_app_name = None
     for name in name_priority:
         info = results.get(name)
@@ -227,7 +235,7 @@ def _build_fetch_result(
             break
 
     # whats_new 优先级: APKPure > APKCombo > Google Play（均过滤占位符）
-    whats_new_priority = ["APKPure", "APKCombo", "Google Play"]
+    whats_new_priority = ["APKPure", "APKPure 国际", "APKCombo", "Google Play"]
     best_whats_new = None
     for name in whats_new_priority:
         info = results.get(name)
@@ -278,13 +286,14 @@ async def _query(mode, package, expected_version, expected_version_code, force):
             "www.apkmirror.com",
         )
     )
-    key = mode + ":" + str(hash((route, tuple(get_settings().enabled_sites))))
+    from backend.core import bridge
+    key = str(bridge.status()["connected"]) + mode + ":" + str(hash((route, tuple(get_settings().enabled_sites))))
     if not force:
         cached = await cache.get(package, key)
         if cached is not None:
-            return _build_fetch_result(
-                package, cached, expected_version, expected_version_code
-            )
+            from dataclasses import replace
+            copy={s:replace(v, listing="历史缓存") for s,v in cached.items()}
+            return _build_fetch_result(package,copy,expected_version,expected_version_code)
 
     scrapers = _get_scrapers(
         {"fast": FAST_SCRAPERS, "slow": SLOW_SCRAPERS, "all": ALL_SCRAPERS}[mode]
@@ -358,6 +367,8 @@ async def query_batch(
     settings = get_settings()
     concurrency = getattr(settings, "batch_concurrency", 5)
     semaphore = asyncio.Semaphore(concurrency)
+    from backend.core import bridge
+    packages=list(dict.fromkeys(packages))
     total = len(packages)
 
     async def _process_one(idx: int, pkg: str, ev: str | None, evc: str | None):
@@ -366,6 +377,7 @@ async def query_batch(
         async with semaphore:
             if stop_event and stop_event.is_set():
                 return None
+            bridge.priority.set(1)
             result = await query_fn(pkg, ev, evc)
             if progress_callback:
                 await progress_callback(idx + 1, total, result)

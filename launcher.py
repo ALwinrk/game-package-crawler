@@ -1,4 +1,4 @@
-"""游戏包名爬虫系统 v4.0.3 — 桌面启动器 (快速启动/关闭).
+"""游戏包名爬虫系统 v4.1.0 — 桌面启动器 (快速启动/关闭).
 
 双击运行: 启动后端服务 → 打开浏览器 → 等待退出 → 清理.
 """
@@ -151,7 +151,7 @@ def main():
     # v3.0: 注册强制退出处理器
     _setup_exit_handler()
 
-    print(f"游戏包名爬虫系统 v4.0.3")
+    print(f"游戏包名爬虫系统 v4.1.0")
     print(f"启动服务: http://{host}:{port}")
     print(f"工作目录: {os.getcwd()}")
     print("-" * 50)
@@ -179,7 +179,7 @@ if __name__ == "__main__":
     if "--self-test" in sys.argv:
         from backend.main import app
         from backend.cron.update_tracker import _parse_apkcombo_html
-        assert app.version == "4.0.3"
+        assert app.version == "4.1.0"
         assert (get_bundle_dir() / "frontend/dist/index.html").is_file()
         assert _parse_apkcombo_html('<a href="/zh/demo/org.demo.game/">Demo</a>')[0]["package_name"] == "org.demo.game"
         if "--check-combo" in sys.argv:
@@ -206,7 +206,7 @@ if __name__ == "__main__":
                 finally:
                     await manager.stop()
             asyncio.run(check_combo())
-        print("SELFTEST_OK_4.0.3")
+        print("SELFTEST_OK_4.1.0")
         sys.exit(0)
     try:
         main()

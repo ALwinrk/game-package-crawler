@@ -6,7 +6,7 @@
         <el-form-item>
           <el-input
             v-model="store.packageInput"
-            placeholder="输入 Android 包名，如 com.tencent.ig（一行一个，赛博化缘中...）"
+            placeholder="输入 Android 包名，如 com.tencent.ig（每行一个，可批量排查）"
             type="textarea"
             :rows="3"
             class="glow-input"
@@ -50,6 +50,8 @@
           </el-col>
         </el-row>
 
+        <el-checkbox v-model="store.forceLive">强制实时查询</el-checkbox>
+        <el-button v-if="store.batchRunning" @click="store.paused=!store.paused">{{store.paused?'继续':'本项完成后暂停'}} · 已完成 {{store.results.length}}</el-button>
         <!-- 操作按钮 -->
         <el-row :gutter="14" class="action-row">
           <el-col :xs="24" :sm="8">
@@ -79,7 +81,7 @@
               清空结果
             </el-button>
             <el-tooltip
-              content="快速排查: Google Play + APKPure + APKCombo (秒级) | 慢速排查: APKMirror + APKVision (30-90s) | 全量排查: 全部站点一起上！"
+              content="快速排查: Google Play + APKPure + APKCombo | 慢速排查: APKMirror + APKVision (30-90s) | 全量排查: 全部站点一起上！"
               placement="bottom"
             >
               <el-icon class="help-icon"><QuestionFilled /></el-icon>
@@ -123,10 +125,10 @@ const memoHintVersion = ref('')
 const memoHintCode = ref('')
 
 const packages = computed(() => {
-  return store.packageInput
+  return [...new Set(store.packageInput
     .split(/[\n,;]/)
     .map(s => s.trim())
-    .filter(Boolean)
+    .filter(Boolean))]
 })
 
 let debounceTimer: any = null
