@@ -56,11 +56,27 @@ const owned=new Set()
 chrome.webRequest.onCompleted.addListener(e=>{
  if(owned.has(e.tabId) && [403,429].includes(e.statusCode))denied.add(e.tabId)
 },{urls:hosts.map(s=>s+'/*'),types:['main_frame']})
+async function newTaskTab(){
+ const tab=await chrome.tabs.create({url:'about:blank',active:false})
+ owned.add(tab.id)
+ return tab
+}
+async function closeTaskTab(tab){
+ if(!tab || !owned.delete(tab.id))return
+ denied.delete(tab.id)
+ await chrome.tabs.remove(tab.id).catch(()=>{})
+}
 async function collect({url,kind}){
  let tab
  try{
-  tab=await chrome.tabs.create({url,active:false})
-  owned.add(tab.id)
+  tab=await newTaskTab()
+  await chrome.tabs.update(tab.id,{url})
+  return await readTaskTab(tab,url,kind)
+ }catch(e){return {error:'tab',reason:e.message}}
+ finally{await closeTaskTab(tab)}
+}
+async function readTaskTab(tab,url,kind){
+  if(!owned.has(tab.id))throw Error('Unexpected tab')
   const until=Date.now()+30000
   let previous=''
   while(Date.now()<until){
@@ -73,6 +89,4 @@ async function collect({url,kind}){
    previous=page?.html||''
   }
   return {error:previous?'parse':'timeout'}
- }catch{return {error:'tab'}}
- finally{if(tab){owned.delete(tab.id);denied.delete(tab.id);await chrome.tabs.remove(tab.id).catch(()=>{})}}
 }

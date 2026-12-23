@@ -155,9 +155,47 @@ def test_extension(tmp_path):
                 "https://apkpure.net/**",
                 lambda route: route.fulfill(content_type="text/html", body=SEARCH),
             )
-            result = worker.evaluate(
-                "url=>collect({url,kind:'search'})", ROOT + "search?q=" + PKG
-            )
-            assert shop.search_link(result["html"], "pure", PKG) == URL
+            # Attach interception to the new tab before the first HTTPS navigation.
+            # A tabs.create(url) initial navigation can precede CDP target attachment.
+            url = ROOT + "search?q=" + PKG
+            with ctx.expect_page() as opened:
+                tab_id = worker.evaluate("async()=> (await newTaskTab()).id")
+            page = opened.value
+            page.goto(url)
+            assert page.locator(".apk-list").count()==1
+            try:
+                result = worker.evaluate(
+                    "([id,url])=>readTaskTab({id},url,'search')", [tab_id,url]
+                )
+                assert "html" in result, result
+                assert shop.search_link(result["html"], "pure", PKG) == URL
+            finally:
+                worker.evaluate("id=>closeTaskTab({id})",tab_id)
         finally:
             ctx.close()
+
+
+def test_excel_status_columns():
+    import openpyxl
+    from io import BytesIO
+    from backend.batch.manager import BatchManager, BatchTask
+    from backend.models.schemas import ApkInfo, FetchResult
+
+    w = openpyxl.Workbook()
+    w.active.append(["package", "备注"])
+    w.active.append([PKG, "保留"])
+    buf = BytesIO()
+    w.save(buf)
+    t = BatchTask("test", "test.xlsx", [(PKG, None, None)], buf.getvalue())
+    sites = ["APKPure", "APKPure 国际", "APKCombo"]
+    t.results = [FetchResult(package=PKG, results={
+        site: ApkInfo(site, PKG, version=f"1.{i}", listing="已收录")
+        for i, site in enumerate(sites)
+    })]
+    for _ in range(2):
+        result = BatchManager.export_to_excel(t)
+        headers, values = list(openpyxl.load_workbook(result).active.values)
+        assert len(headers) == 8 and values[1] == "保留"
+        for i, site in enumerate(sites):
+            assert values[headers.index(site+" 排查")] == f"已收录 · 1.{i}"
+        t.excel_bytes = result.getvalue()

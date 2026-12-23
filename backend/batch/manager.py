@@ -335,15 +335,15 @@ class BatchManager:
             for c in range(1, ws.max_column + 1):
                 h = str(ws.cell(1, c).value or "").lower().replace(" ", "").replace("_", "")
                 for kw in keywords:
-                    if kw.replace(" ", "").replace("_", "") in h:
+                    if c not in col_positions and kw.lower().replace(" ", "").replace("_", "") in h:
                         found = c
                         break
                 if found:
                     break
             if not found:
                 # 在现有列右侧插入
-                insert_at = ws.max_column + 1
-                ws.insert_cols(insert_at)
+                insert_at = max([ws.max_column, *col_positions]) + 1
+                ws.cell(1, insert_at, col_name)
                 found = insert_at
                 new_column_names[found] = col_name
             col_positions.append(found)

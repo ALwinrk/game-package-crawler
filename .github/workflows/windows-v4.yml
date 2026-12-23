@@ -1,4 +1,5 @@
 name: Windows v4.1.0
+# Verify the extension against locally intercepted search pages.
 on:
   push:
     branches: [main]
