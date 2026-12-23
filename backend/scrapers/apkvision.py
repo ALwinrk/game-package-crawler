@@ -5,7 +5,7 @@ from backend.core.catalog import (
     cached_link,
     listings,
     vision_package,
-    metadata,
+    vision_detail_version,
     PACKAGE,
 )
 from backend.core.http_client import http_get, is_cloudflare_block
@@ -46,8 +46,8 @@ class ApkvisionScraper(BaseScraper):
                 soup = BeautifulSoup(html, "html.parser")
                 if vision_package(soup) != package:
                     continue
-                version, code = extract_both(html, package)
-                version = metadata(soup).get("softwareVersion") or version
+                _, code = extract_both(html, package)
+                version = vision_detail_version(soup)
                 return ApkInfo(
                     self.name,
                     package,
@@ -55,6 +55,6 @@ class ApkvisionScraper(BaseScraper):
                     version_code=code,
                     detail_url=url,
                     app_name=soup.h1.get_text(" ", strip=True) if soup.h1 else None,
-                    error=None if version else "已核对包名，未找到版本",
+                    listing="已收录",
                 )
         return ApkInfo(self.name, package, error=error)

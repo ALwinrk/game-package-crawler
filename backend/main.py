@@ -80,7 +80,7 @@ async def lifespan(app: FastAPI):
     )
     logger = get_logger()
     logger.info("=" * 60)
-    logger.info("游戏包名爬虫系统 v4.1.0 启动中...")
+    logger.info("游戏包名爬虫系统 v4.1.1 启动中...")
     logger.info("=" * 60)
 
     # 数据库 (同步, 极快)
@@ -165,7 +165,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="游戏包名爬虫系统",
     description="Android APK 版本排查工具 — 后端 API",
-    version="4.1.0",
+    version="4.1.1",
     lifespan=lifespan,
 )
 

@@ -7,7 +7,7 @@
     <div v-if="!backendReady" class="loading-screen">
       <div class="loading-content">
         <span class="loading-logo">🚀</span>
-        <h2>游戏包名爬虫系统 v4.1.0</h2>
+        <h2>游戏包名爬虫系统 v4.1.1</h2>
         <p class="loading-text">正在唤醒后端服务，请稍候...</p>
         <el-progress :percentage="loadingDots" :indeterminate="true" :stroke-width="4" color="var(--color-primary)" class="loading-bar" />
         <p class="loading-sub">首次启动需初始化浏览器引擎 (约 3-5 秒)</p>
@@ -19,7 +19,7 @@
       <el-header class="app-header glass-header">
         <div class="header-left">
           <span class="header-logo">🎮</span>
-          <h1 class="header-title">游戏包名爬虫系统 <span class="version-tag">v4.1.0</span></h1>
+          <h1 class="header-title">游戏包名爬虫系统 <span class="version-tag">v4.1.1</span></h1>
         </div>
         <div class="header-right">
           <el-tooltip :content="store.darkMode ? '切换浅色模式' : '切换深色模式'" placement="bottom">
@@ -450,5 +450,23 @@ onMounted(() => {
   color: var(--text-secondary);
   font-style: italic;
   opacity: 0.8;
+}
+</style>
+
+<style scoped>
+.app-main.full-width {padding: 14px clamp(10px, 1.8vw, 32px)}
+.app-main.full-width :deep(.el-tabs__content){padding:16px;background:var(--bg-card)}
+@media(max-width:760px){
+  .app-header,.app-footer{padding:0 12px}
+  .app-main,.app-main.full-width{padding:6px}
+  .app-main.full-width :deep(.el-tabs__content){padding:8px}
+  .header-title{font-size:17px}
+  .header-left,.header-right{gap:5px}
+  .notice-bar{padding:8px 12px;margin-bottom:8px}
+}
+@media(max-width:520px){
+  .header-logo,.header-right .el-tag{display:none}
+  .header-title{font-size:15px}
+  .version-tag{font-size:11px}
 }
 </style>

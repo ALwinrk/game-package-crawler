@@ -1,59 +1,36 @@
 <template>
-  <div class="daily-updates-panel" :class="{ fw: fullWidth }">
-    <el-card shadow="never" class="daily-card">
-      <template #header>
-        <div class="panel-header">
-          <div class="header-left">
-            <span class="panel-title">📰 实时更新游戏</span>
-            <span v-if="lastFetchedAt" class="fetched-time">上次检查 {{ lastFetchedAt }}</span>
-          </div>
-          <div class="header-actions">
-            <!-- v3.6: 数据源选择器 -->
-            <el-popover placement="bottom" :width="200" trigger="click">
-              <template #reference>
-                <el-button size="small" round>
-                  📡 数据源 ({{ selectedSources.length }}/7)
-                </el-button>
-              </template>
-              <div class="source-selector">
-                <div class="source-actions">
-                  <el-button size="small" text @click="selectAllSources">全选</el-button>
-                  <el-button size="small" text @click="clearSources">清空</el-button>
-                </div>
-                <el-checkbox-group v-model="selectedSources">
-                  <el-checkbox v-for="s in allSources" :key="s.value" :label="s.value" class="source-checkbox">
-                    {{ s.label }}
-                  </el-checkbox>
-                </el-checkbox-group>
-              </div>
-            </el-popover>
-            <el-button size="small" @click="refreshPanel" :loading="loadingPanel" :disabled="!selectedSources.length" round>
-              🔄 刷新面板
-            </el-button>
-            <el-button size="small" :icon="Refresh" @click="refreshIncremental"
-              :loading="loadingIncr" :disabled="!selectedSources.length" round>
-              增量刷新
-            </el-button>
-            <el-button size="small" type="primary" :icon="Refresh" @click="refreshFull"
-              :loading="loadingFull" :disabled="!selectedSources.length" round>
-              全量刷新
-            </el-button>
-          </div>
-        </div>
-      </template>
-
-      <div class="bridge-bar">
-        <el-tag :type="chrome.connected ? 'success' : 'warning'">{{ chrome.connected ? 'Chrome 已连接' : chrome.paired ? '等待 Chrome 重连' : '扩展未配对' }}</el-tag>
-        <span>任务 {{chrome.pending || 0}}</span>
-        <span v-if="chrome.paused?.length">暂停 {{chrome.paused.join('、')}}</span>
-        <el-button size="small" @click="pairChrome">复制配对码</el-button>
-        <details><summary>安装与诊断</summary>
-          <p>在 chrome://extensions 开启开发者模式，加载解压包中的 ChromeExtension 文件夹。点击扩展图标，粘贴本机配对码并保存。请勿分享配对码。</p>
-          <label>Pure 中文榜单 <input type="file" accept=".html,.htm" @change="importList($event,true)"></label>
-          <label>Combo {{comboTab==='popular'?'热门':'更新'}} <input type="file" accept=".html,.htm" @change="importList($event)"></label>
-        </details>
+  <section class="catalog">
+    <header class="toolbar">
+      <div><h2>实时更新</h2><span class="stamp">{{lastFetchedAt ? '上次检查 '+lastFetchedAt : '等待首次检查'}}</span></div>
+      <div class="actions">
+        <el-popover placement="bottom" :width="215" trigger="click">
+          <template #reference><el-button>采集源 {{selectedSources.length}} / 7</el-button></template>
+          <el-button text @click="selectAllSources">全选</el-button>
+          <el-button text @click="clearSources">清空</el-button>
+          <el-checkbox-group v-model="selectedSources" @change="persistSources">
+            <el-checkbox v-for="s in allSources" :key="s.value" :value="s.value">{{s.label}}</el-checkbox>
+          </el-checkbox-group>
+        </el-popover>
+        <el-button @click="refreshPanel" :loading="loadingPanel">刷新面板</el-button>
+        <el-button type="primary" :icon="Refresh" @click="refreshIncremental" :loading="loadingIncr" :disabled="!selectedSources.length">增量刷新</el-button>
+        <el-button @click="refreshFull" :loading="loadingFull" :disabled="!selectedSources.length">全量刷新</el-button>
       </div>
-      <div class="collect-status">
+    </header>
+    <div class="connection">
+      <span :class="chrome.connected?'ok':'problem'">● {{chrome.connected?'Chrome 已连接':chrome.paired?'等待重连':'扩展未配对'}}</span>
+      <span>任务 {{chrome.pending||0}}</span>
+      <span v-if="chrome.paused?.length" class="problem">暂停 {{chrome.paused.join('、')}}</span>
+      <button @click="showStatus=!showStatus" :class="{problem:warnings}">采集状态{{warnings?' · '+warnings+' 项异常':''}} {{showStatus?'▴':'▾'}}</button>
+      <button v-if="!chrome.connected" @click="pairChrome">复制配对码</button>
+      <button @click="diagnostics=!diagnostics">安装与诊断 {{diagnostics?'▴':'▾'}}</button>
+    </div>
+    <div v-if="diagnostics" class="diagnostics">
+      <p>在 chrome://extensions 开启开发者模式，加载 ChromeExtension 文件夹。复制配对码后粘贴到扩展并保存。请勿分享配对码。</p>
+      <el-button v-if="chrome.connected" @click="pairChrome">复制配对码</el-button>
+      <label>导入 Pure 中文榜单 <input type="file" accept=".html,.htm" @change="importList($event,true)"></label>
+      <label><select v-model="comboTab"><option value="popular">Combo 热门</option><option value="trending">Combo 更新</option></select> <input type="file" accept=".html,.htm" @change="importList($event)"></label>
+    </div>
+      <div v-if="showStatus" class="collect-status">
         <div v-for="s in allSources" :key="s.value">
           <b>{{ s.label }}</b>
           <template v-if="health[s.value]">
@@ -67,198 +44,50 @@
           <span v-else>等待采集</span>
         </div>
       </div>
-      <el-tabs v-model="activeSource">
-        <!-- APKPure -->
-        <el-tab-pane v-for="tab in pureTabs" :key="tab.key" :label="tab.label" :name="tab.key">
-          <div v-if="tab.items.length" class="table-grid">
-            <el-table v-for="(col, ci) in chunkItems(tab.items, 20)" :key="ci" :data="col" v-loading="loading" size="small" class="grid-table" empty-text="-">
-              <el-table-column label="" :width="fullWidth ? 52 : 40">
-                <template #default="{ row }">
-                  <el-avatar v-if="row.icon_url" :src="row.icon_url" :size="fullWidth ? 48 : 36" shape="square" />
-                  <span v-else class="no-icon">-</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="游戏名称" min-width="100" show-overflow-tooltip>
-                <template #default="{ row }">
-                  <div class="game-name-cell">
-                    <a v-if="row.detail_url" :href="row.detail_url" target="_blank" class="game-name-link">{{ row.app_name }}</a>
-                    <small v-if="row.sources">{{ row.sources }}</small>
-                    <small v-if="row.versions > 1" class="version-text">已记录 {{row.versions}} 个版本</small>
-                        <span v-else class="game-name">{{ row.app_name }}</span>
-                    <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
-                  </div>
-                </template>
-              </el-table-column>
-              <el-table-column label="版本" :width="fullWidth ? 95 : 85">
-                <template #default="{ row }">
-                  <span v-if="row.version_name" class="version-text">{{ row.version_name }}</span>
-                  <span v-else class="no-icon">-</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="更新" :width="fullWidth ? 105 : 95">
-                <template #default="{ row }">
-                  <span class="update-time">{{ row.updated_at }}</span>
-                </template>
-              </el-table-column>
-            </el-table>
-          </div>
-          <div v-else class="empty-hint">暂无数据，等待后台抓取...</div>
-        </el-tab-pane>
-
-        <!-- APKCombo -->
-        <el-tab-pane label="APKCombo" name="apkcombo">
-          <el-tabs v-model="comboTab" type="card" size="small">
-            <el-tab-pane label="🔥 热门" name="popular">
-              <div v-if="data.apkcombo.length" class="table-grid">
-                <el-table v-for="(col, ci) in chunkItems(data.apkcombo, 20)" :key="ci" :data="col" v-loading="loading" size="small" class="grid-table" empty-text="-">
-                  <el-table-column label="" :width="fullWidth ? 52 : 40">
-                    <template #default="{ row }">
-                      <el-avatar v-if="row.icon_url" :src="row.icon_url" :size="fullWidth ? 48 : 36" shape="square" />
-                      <span v-else class="no-icon">-</span>
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="游戏名称" min-width="100" show-overflow-tooltip>
-                    <template #default="{ row }">
-                      <div class="game-name-cell">
-                        <a v-if="row.detail_url" :href="row.detail_url" target="_blank" class="game-name-link">{{ row.app_name }}</a>
-                        <span v-else class="game-name">{{ row.app_name }}</span>
-                        <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
-                      </div>
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="版本" :width="fullWidth ? 120 : 94" show-overflow-tooltip>
-                    <template #default="{ row }">
-                      <span class="version-text">{{ row.version_name || '未取得' }}</span>
-                      <small v-if="row.version_code"> ({{ row.version_code }})</small>
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="更新" :width="fullWidth ? 105 : 95">
-                    <template #default="{ row }">
-                      <span class="update-time">{{ row.updated_at }}</span>
-                    </template>
-                  </el-table-column>
-                </el-table>
-              </div>
-              <div v-else class="empty-hint">暂无数据，等待后台抓取...</div>
-            </el-tab-pane>
-            <el-tab-pane label="🆕 最新更新" name="trending">
-              <div v-if="data.apkcombo_trending.length" class="table-grid">
-                <el-table v-for="(col, ci) in chunkItems(data.apkcombo_trending, 20)" :key="ci" :data="col" v-loading="loading" size="small" class="grid-table" empty-text="-">
-                  <el-table-column label="" :width="fullWidth ? 52 : 40">
-                    <template #default="{ row }">
-                      <el-avatar v-if="row.icon_url" :src="row.icon_url" :size="fullWidth ? 48 : 36" shape="square" />
-                      <span v-else class="no-icon">-</span>
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="游戏名称" min-width="100" show-overflow-tooltip>
-                    <template #default="{ row }">
-                      <div class="game-name-cell">
-                        <a v-if="row.detail_url" :href="row.detail_url" target="_blank" class="game-name-link">{{ row.app_name }}</a>
-                        <span v-else class="game-name">{{ row.app_name }}</span>
-                        <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
-                      </div>
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="版本" :width="fullWidth ? 120 : 94" show-overflow-tooltip>
-                    <template #default="{ row }">
-                      <span class="version-text">{{ row.version_name || '未取得' }}</span>
-                      <small v-if="row.version_code"> ({{ row.version_code }})</small>
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="更新" :width="fullWidth ? 105 : 95">
-                    <template #default="{ row }">
-                      <span class="update-time">{{ row.updated_at }}</span>
-                    </template>
-                  </el-table-column>
-                </el-table>
-              </div>
-              <div v-else class="empty-hint">暂无数据，等待后台抓取...</div>
-            </el-tab-pane>
-          </el-tabs>
-        </el-tab-pane>
-
-        <!-- APKVision 最近更新 -->
-        <el-tab-pane label="APKVision 最近更新" name="apkvision_updated">
-          <div v-if="data.apkvision_updated.length" class="table-grid">
-            <el-table v-for="(col, ci) in chunkItems(data.apkvision_updated, 20)" :key="ci" :data="col" v-loading="loading" size="small" class="grid-table" empty-text="-">
-              <el-table-column label="" :width="fullWidth ? 52 : 40">
-                <template #default="{ row }">
-                  <el-avatar v-if="row.icon_url" :src="row.icon_url" :size="fullWidth ? 48 : 36" shape="square" />
-                  <span v-else class="no-icon">-</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="游戏名称" min-width="100" show-overflow-tooltip>
-                <template #default="{ row }">
-                  <div class="game-name-cell">
-                    <a v-if="row.detail_url" :href="row.detail_url" target="_blank" class="game-name-link">{{ row.app_name }}</a>
-                        <span v-else class="game-name">{{ row.app_name }}</span>
-                    <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
-                  </div>
-                </template>
-              </el-table-column>
-              <el-table-column label="版本" :width="fullWidth ? 95 : 85">
-                <template #default="{ row }">
-                  <span v-if="row.version_name" class="version-text">{{ row.version_name }}</span>
-                  <span v-else class="no-icon">-</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="更新" :width="fullWidth ? 105 : 95">
-                <template #default="{ row }">
-                  <span class="update-time">{{ row.updated_at }}</span>
-                </template>
-              </el-table-column>
-            </el-table>
-          </div>
-          <div v-else class="empty-hint">暂无数据，等待后台抓取...</div>
-        </el-tab-pane>
-
-        <!-- APKVision 新游戏 -->
-        <el-tab-pane label="APKVision 新游戏" name="apkvision_new">
-          <div v-if="data.apkvision_new.length" class="table-grid">
-            <el-table v-for="(col, ci) in chunkItems(data.apkvision_new, 20)" :key="ci" :data="col" v-loading="loading" size="small" class="grid-table" empty-text="-">
-              <el-table-column label="" :width="fullWidth ? 52 : 40">
-                <template #default="{ row }">
-                  <el-avatar v-if="row.icon_url" :src="row.icon_url" :size="fullWidth ? 48 : 36" shape="square" />
-                  <span v-else class="no-icon">-</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="游戏名称" min-width="100" show-overflow-tooltip>
-                <template #default="{ row }">
-                  <div class="game-name-cell">
-                    <a v-if="row.detail_url" :href="row.detail_url" target="_blank" class="game-name-link">{{ row.app_name }}</a>
-                        <span v-else class="game-name">{{ row.app_name }}</span>
-                    <span class="game-pkg" @contextmenu.prevent="onContextMenu($event, row.package_name)">{{ row.package_name || '包名待确认' }}</span>
-                  </div>
-                </template>
-              </el-table-column>
-              <el-table-column label="版本" :width="fullWidth ? 95 : 85">
-                <template #default="{ row }">
-                  <span v-if="row.version_name" class="version-text">{{ row.version_name }}</span>
-                  <span v-else class="no-icon">-</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="更新" :width="fullWidth ? 105 : 95">
-                <template #default="{ row }">
-                  <span class="update-time">{{ row.updated_at }}</span>
-                </template>
-              </el-table-column>
-            </el-table>
-          </div>
-          <div v-else class="empty-hint">暂无数据，等待后台抓取...</div>
-        </el-tab-pane>
-      </el-tabs>
-    </el-card>
-
-    <!-- 右键复制菜单 -->
-    <div v-if="ctxMenu.show" class="ctx-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }" @mouseleave="hideMenu">
-      <div class="ctx-menu-item" @click="copyPkg">📋 复制包名</div>
+    <el-select v-model="activeSource" class="compact-nav" aria-label="选择游戏来源"><el-option v-for="tab in tabs" :key="tab.key" :label="tab.label+' · '+tab.items.length" :value="tab.key"/></el-select>
+    <nav aria-label="游戏来源">
+      <button v-for="tab in tabs" :key="tab.key" :aria-pressed="activeSource===tab.key" @click="activeSource=tab.key">{{tab.label}} <small>{{tab.items.length}}</small></button>
+    </nav>
+    <div class="filters">
+      <el-input v-model="query" :prefix-icon="Search" clearable placeholder="筛选游戏名或包名" />
+      <el-select v-model="order" aria-label="游戏排序">
+        <el-option label="默认顺序" value="default" />
+        <el-option label="更新日期从新到旧" value="updated" />
+        <el-option label="首次发现从新到旧" value="seen" />
+      </el-select>
+      <span>{{visible.length}} 款</span>
+      <button class="layout" @click="single=!single">{{single?'自适应布局':'切换单列'}}</button>
     </div>
-  </div>
+    <div class="games" :class="{single}" :aria-busy="loading">
+      <article v-for="row in visible" :key="row.package_name||row.detail_url" class="game">
+        <div class="icon">
+          <img v-if="iconFor(row)" :key="iconFor(row)" :src="iconFor(row)" :alt="row.app_name" loading="lazy"
+            decoding="async" referrerpolicy="no-referrer" @error="failedIcons.add(($event.target as HTMLImageElement).src)">
+          <span v-else :title="row.app_name">{{row.app_name?.slice(0,1)}}</span>
+        </div>
+        <div class="identity">
+          <a v-if="row.detail_url" :href="row.detail_url" target="_blank" rel="noopener noreferrer" class="name">{{row.app_name}}</a>
+          <span v-else class="name">{{row.app_name}}</span>
+          <button v-if="row.package_name" class="pkg" title="点击复制包名" @click="copyPackage(row.package_name)" @contextmenu.prevent="onContextMenu($event,row.package_name)">{{row.package_name}}</button>
+          <span v-else class="pkg">包名待确认</span>
+          <small v-if="row.sources" class="source">{{row.sources}}</small>
+        </div>
+        <div class="version"><small>版本{{(row.versions||0)>1?' · 共 '+row.versions+' 版':''}}</small>{{row.version_name||'待补全'}}</div>
+        <div class="dates">
+          <small>{{row.date?'更新日期':row.seen?'首次发现':'更新日期'}}</small>
+          <time v-if="row.date||row.seen" :datetime="row.date||row.seen" :title="row.date?'站点更新日期':'站点未提供更新日，显示本地首次发现日'">{{row.date||row.seen}}</time>
+          <span v-else>未提供</span>
+        </div>
+      </article>
+    </div>
+    <p v-if="!visible.length" class="empty">{{loading?'正在读取面板…':query?'没有符合条件的游戏':'本栏目暂无数据'}}</p>
+    <Teleport to="body"><div v-if="ctxMenu.show" class="ctx-menu" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @mouseleave="hideMenu"><button @click="copyPkg">复制包名</button></div></Teleport>
+  </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, reactive, onMounted, onUnmounted } from 'vue'
-import { Refresh } from '@element-plus/icons-vue'
+import { computed, watch, ref, reactive, onMounted, onUnmounted } from 'vue'
+import { Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useAppStore } from '../stores/app'
 
@@ -293,9 +122,9 @@ const store = useAppStore()
 
 // v3.6: 数据源选择
 const allSources = [
-  { value: 'apkpure', label: 'Pure 中文' },
-  { value: 'apkpure_intl', label: 'Pure 国际' },
-  { value: 'apkcombo_new', label: 'Combo 最新发布' },
+  { value: 'apkpure', label: 'APKPure 中文' },
+  { value: 'apkpure_intl', label: 'APKPure 国际' },
+  { value: 'apkcombo_new', label: 'APKCombo 最新发布' },
   { value: 'apkcombo', label: 'APKCombo 热门' },
   { value: 'apkcombo_trending', label: 'APKCombo 最新更新' },
   { value: 'apkvision_updated', label: 'APKVision 最近更新' },
@@ -335,25 +164,79 @@ async function pairChrome() {
     ElMessage.success('已复制，请粘贴到扩展并保存')
   } catch { ElMessage.error('请使用 127.0.0.1:8000 打开，并允许写入剪贴板') }
 }
-const pureTabs=computed(()=>{
-  const merged=new Map<string,GameItem>()
-  for(const src of allSources) {
-    for(const row of (data.value[src.value as keyof DailyData] as GameItem[])||[]){
-      const key=row.package_name||row.detail_url
-      const prev=merged.get(key)
-      merged.set(key,{...(prev?.version_name ? prev : row),sources:prev ? prev.sources+' · '+src.label : src.label})
+const activeSource=ref('apkpure')
+const query=ref('')
+const order=ref('default')
+const single=ref(localStorage.getItem('catalog_layout')==='single')
+watch(single,value=>localStorage.setItem('catalog_layout',value?'single':'auto'))
+const showStatus=ref(false)
+const diagnostics=ref(false)
+const warnings=computed(()=>Object.values(health.value).filter(s=>s.warning).length)
+const clock=ref(Date.now())
+function siteDate(value:string){
+  const day=/^(\d{4}-\d{2}-\d{2})(?:[T ]|$)/.exec(value||'')?.[1]
+  if(!day||day<'2008-01-01')return ''
+  const ts=Date.parse(day+'T00:00:00Z')
+  return Number.isFinite(ts)&&ts<=clock.value+86400000&&new Date(ts).toISOString().slice(0,10)===day?day:''
+}
+function normalize(row:GameItem){
+  const raw=row.first_seen?.trim()||''
+  const parsed=Date.parse(raw.replace(' ','T')+(/(Z|[+-]\d\d:\d\d)$/.test(raw)?'':'Z'))
+  const stamp=Number.isFinite(parsed)&&parsed<=clock.value&&parsed>=Date.UTC(2008,0,1)?parsed:0
+  const d=new Date(stamp)
+  const seen=stamp?[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'):''
+  return {...row,date:siteDate(row.updated_at),seen,stamp}
+}
+type Entry=ReturnType<typeof normalize>
+const failedIcons=reactive(new Set<string>())
+const icons=computed(()=>{
+  const lookup=new Map<string,Set<string>>()
+  for(const src of allSources){
+    for(const r of (data.value[src.value as keyof DailyData] as GameItem[])||[]){
+      const key=r.package_name||r.detail_url
+      if(!key||!r.icon_url)continue
+      if(!lookup.has(key))lookup.set(key,new Set())
+      lookup.get(key)!.add(r.icon_url)
     }
   }
-  const all=[...merged.values()].sort((x,y)=>(y.first_seen||'').localeCompare(x.first_seen||''))
-  return [
-    {key:'all',label:'全部游戏',items:all},
-    {key:'fresh',label:'首次发现 · 24h',items:all.filter(x=>x.first_seen && Date.now()-Date.parse(x.first_seen.replace(' ','T')+'Z')<86400000)},
-    {key:'apkpure',label:'APKPure 中文',items:data.value.apkpure},
-    {key:'apkpure_intl',label:'APKPure 国际',items:data.value.apkpure_intl||[]},
-    {key:'apkcombo_new',label:'Combo 最新发布',items:data.value.apkcombo_new||[]},
-  ]
+  return lookup
 })
-const activeSource = ref('apkpure')
+function iconFor(row:Entry){
+  for(const raw of [row.icon_url,...(icons.value.get(row.package_name||row.detail_url)||[])]){
+    if(!raw||!/^https?:\/\//i.test(raw))continue
+    try{
+      const url=new URL(raw)
+      if(!failedIcons.has(url.href))return url.href
+    }catch{continue}
+  }
+  return ''
+}
+const tabs=computed(()=>{
+  const merged=new Map<string,Entry>()
+  const groups=allSources.map(src=>{
+    const items=((data.value[src.value as keyof DailyData] as GameItem[])||[]).map(normalize)
+    for(const row of items){
+      const id=row.package_name||row.detail_url
+      const prev=merged.get(id)
+      // Keep a date with its own version and link. Do not combine different builds.
+      const newer=!prev||row.date>prev.date||(row.date===prev.date&&!prev.version_name&&row.version_name)
+      const best=newer?row:prev!
+      merged.set(id,{...best,sources:prev?prev.sources+' · '+src.label:src.label})
+    }
+    return {key:src.value,label:src.label.replace('APKPure','Pure').replace('APKCombo','Combo').replace('APKVision','Vision').replace('最近更新','更新').replace('最新更新','更新').replace('最新发布','新发布'),items}
+  })
+  const all=Array.from(merged.values()).sort((a,b)=>b.stamp-a.stamp)
+  return [{key:'all',label:'全部游戏',items:all},{key:'fresh',label:'首次发现 · 24h',items:all.filter(x=>x.stamp&&clock.value-x.stamp<86400000)},...groups]
+})
+const visible=computed(()=>{
+  const q=query.value.trim().toLowerCase()
+  const items=(tabs.value.find(t=>t.key===activeSource.value)?.items||[]).filter(r=>
+    !q||[r.app_name,r.package_name].some(v=>v?.toLowerCase().includes(q)))
+  if(order.value==='updated')items.sort((a,b)=>b.date.localeCompare(a.date))
+  if(order.value==='seen')items.sort((a,b)=>b.stamp-a.stamp)
+  return items
+})
+function copyPackage(pkg:string){ctxMenu.pkg=pkg;copyPkg()}
 const comboTab = ref('popular')
 async function importList(event: Event, pure = false) {
   const input = event.target as HTMLInputElement
@@ -399,31 +282,26 @@ function copyPkg() {
 }
 function hideMenu() { ctxMenu.show = false }
 
-function chunkItems(items: GameItem[], size: number): GameItem[][] {
-  const chunks: GameItem[][] = []
-  for (let i = 0; i < items.length; i += size) {
-    chunks.push(items.slice(i, i + size))
-  }
-  return chunks
-}
-
-async function fetchUpdates(force: boolean = false): Promise<void> {
+async function fetchUpdates(force: boolean = false): Promise<boolean> {
   loading.value = true
   try {
     const headers: Record<string, string> = {}
     if (!force && lastModified) headers['If-Modified-Since'] = lastModified
     const resp = await fetch(`${store.apiBase}/api/daily-updates?limit=60`, { headers })
-    if (resp.status === 304) return
+    if (resp.status === 304) return true
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
     const json = await resp.json()
+    if(force) failedIcons.clear()
     data.value = json
     lastFetchedAt.value = json.last_fetched_at || ''
     const lm = resp.headers.get('Last-Modified')
     if (lm) lastModified = lm
     if (json.poll_interval) resetPollTimer(json.poll_interval * 1000)
+    return true
   } catch (e) {
     console.error('Daily updates fetch failed', e)
     ElMessage.error('面板数据加载失败，请检查网络连接')
+    return false
   } finally {
     loading.value = false
   }
@@ -440,14 +318,9 @@ const loadingPanel = ref(false)
 
 /** 刷新面板 — 仅从数据库拉取最新数据, 不触发爬取 */
 async function refreshPanel(): Promise<void> {
-  if (!selectedSources.value.length) {
-    ElMessage.warning('请先选择数据源')
-    return
-  }
   loadingPanel.value = true
   try {
-    await fetchUpdates(true)
-    ElMessage.success('面板已刷新')
+    if(await fetchUpdates(true)) ElMessage.success('面板已刷新')
   } catch {
     ElMessage.warning('面板数据加载失败')
   } finally {
@@ -463,7 +336,7 @@ function startRefreshPolling(label: string): void {
   refreshPolling.value = true
   let attempts = 0
   const maxAttempts = 24
-  const timer = setInterval(async () => {
+  const timer = refreshTimer = window.setInterval(async () => {
     attempts++
     await fetchUpdates(true)
     try {
@@ -548,9 +421,11 @@ async function refresh(): Promise<void> {
   await refreshFull()
 }
 
+let refreshTimer: number | undefined
 const health = ref<Record<string, any>>({})
 let healthTimer: number | undefined
 async function updateHealth() {
+  clock.value=Date.now()
   try {
     const resp = await fetch(`${store.apiBase}/api/daily-updates/refresh-status`)
     if (!resp.ok) return
@@ -573,6 +448,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.clearInterval(refreshTimer)
   window.clearInterval(healthTimer)
   if (pollTimer) clearInterval(pollTimer)
   document.removeEventListener('click', hideMenu)
@@ -580,72 +456,73 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.bridge-bar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:12px; margin-bottom:12px; background:var(--el-fill-color-light); border-radius:10px; font-size:13px }
-.bridge-bar summary{cursor:pointer;color:var(--el-color-primary)}
-.collect-status { display:grid; grid-template-columns:repeat(auto-fit,minmax(148px,1fr)); gap:8px; margin:0 0 10px }
-.collect-status > div { background:var(--el-fill-color-light); border-radius:8px; padding:10px; font-size:12px; display:grid; gap:4px; overflow-wrap:anywhere }
-.collect-status strong { color:var(--el-color-success) }
-.collect-status .problem { color:var(--el-color-danger) }
-.collect-status small:empty { display:none }
-
-.daily-card { border-radius: var(--radius-xl) !important; width: 100%; }
-
-.panel-header {
-  display: flex; justify-content: space-between; align-items: center;
+.catalog{container-type:inline-size;color:var(--text-primary);font-size:14px;--line:var(--el-border-color-lighter);--accent:var(--color-primary);padding:2px 6px}
+.toolbar,.actions,.connection,.filters,nav,.diagnostics{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.toolbar{justify-content:space-between;gap:14px}
+h2{font-size:21px;letter-spacing:.02em;margin-bottom:4px}
+.stamp,.filters>span,.connection,.diagnostics{font-size:13px;color:var(--text-secondary)}
+.actions :deep(.el-button){margin:0;border-radius:8px}
+button:where(:not(.el-button)){font-family:inherit;font-size:inherit;color:inherit;border:0;background:none;cursor:pointer;text-align:left}
+button:not(.el-button):hover,.name:hover{color:var(--accent)}
+.connection{margin:15px 0;gap:10px 20px;background:var(--el-fill-color-light);padding:11px 14px;border-radius:9px}
+.connection button,.layout{color:var(--accent)}
+.ok,.collect-status strong{color:#068362}
+.problem,.collect-status strong.problem{color:#b45309}
+:global(html.dark .connection .ok){color:#54d7a7}
+:global(html.dark .connection .problem){color:#fdba74}
+.diagnostics{line-height:1.8;padding:6px 0 14px}
+.collect-status{display:grid;grid-template-columns:repeat(auto-fit,minmax(183px,1fr));gap:10px;margin-bottom:14px}
+.collect-status>div{display:grid;gap:6px;padding:12px;border:1px solid var(--line);border-radius:8px;font-size:13px;overflow-wrap:anywhere}
+.collect-status small{font-size:12px}
+.collect-status small:empty{display:none}
+nav{gap:6px 3px;border-bottom:1px solid var(--line);padding-bottom:12px}
+nav button{padding:8px 9px;border-radius:8px;color:var(--text-secondary);font-weight:500}
+nav small{font-variant-numeric:tabular-nums;opacity:.85;margin-left:3px}
+nav button[aria-pressed=true]{background:var(--el-color-primary-light-9);color:var(--accent);font-weight:650}
+.filters{padding:16px 0}
+.filters .el-input{width:min(290px,100%)}
+.filters .el-select{width:180px}
+.layout{margin-left:auto;font-size:13px}
+.games{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 28px}
+.games.single{grid-template-columns:1fr}
+.game{display:grid;grid-template-columns:48px minmax(0,1fr) minmax(90px,16%) 106px;align-items:center;gap:14px;padding:15px 10px;border-top:1px solid var(--line)}
+.game:hover{background:var(--el-fill-color-lighter)}
+.icon img{width:100%;height:100%;object-fit:contain}
+.icon{width:48px;height:48px;display:grid;place-items:center;overflow:hidden;background:var(--el-color-primary-light-9);color:var(--accent);font-weight:bold;border-radius:10px}
+.identity,.version,.dates{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere;line-height:1.45}
+.name{font-size:15px;font-weight:600;text-decoration:none;color:inherit}
+.pkg,.source,.game small,.empty{color:var(--text-secondary);font-size:12px}
+.pkg{font:13px/1.4 Consolas,monospace;overflow-wrap:anywhere;width:fit-content;max-width:100%}
+.version,.dates{font-variant-numeric:tabular-nums;font-weight:550}
+.version{color:var(--accent)}
+.dates{white-space:nowrap;text-align:right;justify-items:end}
+.game small{font-weight:400}
+.empty{text-align:center;padding:48px;font-size:14px}
+.ctx-menu{position:fixed;z-index:5000;background:var(--el-bg-color);color:var(--text-primary);padding:12px 20px;border-radius:8px;box-shadow:var(--shadow-md)}
+@container (max-width:1150px){.games{grid-template-columns:1fr}.layout{display:none}}
+@container (max-width:700px){
+ .game{gap:10px;padding:13px 2px}
+ .filters .el-input{flex:1;min-width:155px}
+ nav button{font-size:13px;padding:7px}
+ .actions{gap:7px}.actions :deep(.el-button){padding:7px 10px}
 }
-.header-left {
-  display: flex; align-items: center; gap: 14px;
+@container (max-width:515px){
+ .game{grid-template-columns:48px minmax(0,1fr) 104px;align-items:start}
+ .identity{grid-column:2/-1}.icon{grid-row:1/3}
+ .version{grid-column:2}.dates{grid-column:3}
+ .filters .el-select{width:158px}
+ .connection{gap:9px}
 }
-.header-actions {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-}
-.source-selector { display: flex; flex-direction: column; gap: 4px; }
-.source-actions { display: flex; gap: 8px; margin-bottom: 4px; }
-.source-checkbox { margin: 4px 0; }
-.panel-title { font-weight: 700; font-size: 17px; }
-.fetched-time { font-size: 13px; color: var(--text-muted); font-style: italic; }
-.header-actions .el-button { font-size: 13px; }
 
-.table-grid { display: flex; gap: 10px; overflow-x: auto; width: 100%; }
-.grid-table { flex: 1; min-width: 0; font-size: 13px; }
-
-.game-name-cell { display: flex; flex-direction: column; gap: 2px; line-height: 1.3; }
-.game-name { font-size: 13px; font-weight: 500; }
-.game-name-link { font-size: 13px; font-weight: 500; color: var(--el-text-color-primary, #303133); text-decoration: none; }
-.game-name-link:hover { color: var(--el-color-primary, #409eff); text-decoration: underline; }
-.game-pkg { font-size: 11px; color: var(--text-secondary); font-family: 'Consolas', 'Courier New', monospace; }
-
-.version-text { font-size: 12px; color: var(--color-primary); font-weight: 500; }
-.download-count { font-size: 12px; font-weight: 600; color: var(--color-primary); }
-.update-time { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
-
-/* v3.6: full-width 模式 — 字段自适应放大 */
-.fw .game-name, .fw .game-name-link { font-size: 15px; }
-.fw .game-pkg { font-size: 13px; }
-.fw .version-text, .fw .update-time { font-size: 13px; }
-.fw .el-avatar { --el-avatar-size: 48px !important; }
-
-
-.empty-hint { text-align: center; padding: 40px 0; color: var(--text-muted); font-size: 14px; }
-.no-icon { color: var(--text-muted); font-size: 11px; }
-
-.game-pkg { cursor: context-menu; }
-
-.ctx-menu {
-  position: fixed; z-index: 9999;
-  background: var(--el-bg-color-overlay, #fff);
-  border: 1px solid var(--el-border-color-light, #e4e7ed);
-  border-radius: 8px; padding: 4px 0;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.25);
-  min-width: 140px;
-}
-.ctx-menu-item {
-  padding: 8px 16px; cursor: pointer;
-  font-size: 13px; white-space: nowrap;
-  color: var(--el-text-color-regular, #333);
-}
-.ctx-menu-item:hover {
-  background: var(--el-color-primary-light-9, #ecf5ff);
-  color: var(--el-color-primary, #409eff);
+.compact-nav{display:none}
+:global(html.dark .catalog){--accent:#a5b4fc}
+@container(max-width:600px){
+ .compact-nav{display:block}
+ nav{display:none}
+ .toolbar>div:first-child{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+ .actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ .filters>span{display:none}
+ .filters .el-input{min-width:125px}
+ .filters .el-select{width:150px}
 }
 </style>

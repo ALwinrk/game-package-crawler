@@ -46,13 +46,89 @@ def label(el):
     return el.get_text(" ", strip=True) if el else ""
 
 
+# APKVision cards sometimes put a human date in the legacy category field.
+VISION_DATE = re.compile(
+    r"(?i)^(?:\d{1,2}\s+[a-z]{3,9}[, ]+\d{4}|[a-z]{3,9}\s+\d{1,2}[, ]+\d{4}|"
+    r"\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}年\d{1,2}月\d{1,2}日)$"
+)
+
+
+def vision_version(text):
+    value = " ".join(str(text or "").split())
+    if VISION_DATE.fullmatch(value):
+        return ""
+    if re.fullmatch(
+        r"v(?=[a-z0-9._+ -]*\d)[a-z0-9._+ -]{1,48}", value, re.I
+    ) and not VISION_DATE.fullmatch(value[1:]):
+        return value
+    match = re.fullmatch(
+        r"(?:Version\s*:?\s*)?(v?\d+(?:\.\d+)+(?:[a-z0-9+_-]*)(?:\s*\(\d+\))?|v\d+)",
+        value,
+        re.I,
+    )
+    return match.group(1) if match else ""
+
+
+def vision_detail_version(soup):
+    result = vision_version(metadata(soup).get("softwareVersion"))
+    if result:
+        return result
+    for node in soup.select(
+        ".ver-top-version:not(.ver-top-edition):not(.ver-top-status),.gplay-vchecker-site-version,[itemprop=softwareVersion],.appinfo-version,.appinfo-version-name,.app-version,.version-name,[data-app-version],.version"
+    ):
+        if node.find_parent(["aside", "footer", "nav"]) or node.find_parent(
+            class_=["related", "main-news", "mainb-item"]
+        ):
+            continue
+        result = vision_version(
+            node.get("content") or node.get("data-app-version") or label(node)
+        )
+        if result:
+            return result
+    for node in soup.select("tr"):
+        fields = node.select("th,td")
+        if len(fields) > 1 and label(fields[0]).lower().strip(": ") in (
+            "version",
+            "current version",
+            "latest version",
+        ):
+            result = vision_version(label(fields[1]))
+            if result:
+                return result
+    current = soup.select_one(".apk-version-number")
+    if current and vision_version(label(current)):
+        return vision_version(label(current))
+    for node in soup.select("h1,title"):
+        m = re.search(r"(?i)\bv(\d+(?:\.\d+)+[a-z0-9_-]*)\b", label(node))
+        if m:
+            return m[1]
+    return ""
+
+
+def vision_home(html, source):
+    root = BeautifulSoup(html, "html.parser")
+    panel = root.select_one(
+        "#home-games-updated" if source == "apkvision_updated" else "#home-games-newest"
+    )
+    return (
+        "".join(str(a) for a in panel.select("a.apk-browse-card[href]"))
+        if panel
+        else ""
+    )
+
+
 def listings(html, site):
     soup = BeautifulSoup(html, "html.parser")
     rows = {}
-    for noise in soup.select(".ak-sugg,[role=listbox],.dt-pre-register-games,.dt-latest-updated-android-apps,.dt-popular-android-apps"):
+    for noise in soup.select(
+        ".ak-sugg,[role=listbox],.dt-pre-register-games,.dt-latest-updated-android-apps,.dt-popular-android-apps"
+    ):
         noise.decompose()
-    selectors={"combo":"a.nu-category-app,a.ak-tile","pure":".ranking-apk-item .apk-title,.dt-latest-updated-android-games a.apk-item"}
-    nodes=soup.select(selectors[site]) if site in selectors else []
+    selectors = {
+        "combo": "a.nu-category-app,a.ak-tile",
+        "pure": ".ranking-apk-item .apk-title,.dt-latest-updated-android-games a.apk-item",
+    }
+    nodes = soup.select(selectors[site]) if site in selectors else []
     for a in nodes or soup.select("a[href]"):
         if not a.has_attr("href"):
             continue
@@ -65,7 +141,10 @@ def listings(html, site):
             continue
         pkg = package_from_url(url) or ""
         card = a.find_parent(attrs={"data-dt-app": pkg}) if pkg else None
-        if site=="pure" and (a.get("data-dt-pkg",pkg)!=pkg or (a.find_parent(attrs={"data-dt-app":True}) and not card)):
+        if site == "pure" and (
+            a.get("data-dt-pkg", pkg) != pkg
+            or (a.find_parent(attrs={"data-dt-app": True}) and not card)
+        ):
             continue
         if not card:
             card = (
@@ -89,16 +168,18 @@ def listings(html, site):
         img = card.select_one("img")
         icon = ""
         if img:
-            for attr in ["data-src", "data-original", "srcset", "src"]:
+            for attr in ["data-src", "data-lazy-src", "data-original", "srcset", "src"]:
                 value = img.get(attr, "").strip()
-                if value and not value.startswith("data:"):
-                    icon = urljoin(url, value.split()[0])
+                if value and not value.startswith(("data:", "blob:", "./", "file:")):
+                    icon = urljoin(
+                        "https://" + urlsplit(url).netloc + "/", value.split()[0]
+                    )
                     if urlsplit(icon).scheme in ("http", "https"):
                         break
                     icon = ""
         title = label(
             card.select_one(
-                ".nu-category-app-copy strong,.ak-tile__n,.apk-games-card__title,.main-news-title,.mainb-title,.apk-title,.name,.app-name,h2,h3"
+                ".nu-category-app-copy strong,.ak-tile__n,.apk-browse-card__title,.apk-games-card__title,.main-news-title,.mainb-title,.apk-title,.name,.app-name,h2,h3"
             )
         )
         name = (
@@ -118,6 +199,24 @@ def listings(html, site):
         )
         if not version:
             version = label(card.select_one(".info-sdk")).split(" by ")[0]
+        listed_date = label(card.select_one(".apk-date,time,.update-date"))
+        if site == "vision":
+            for field in card.select(
+                ".mainb-cat,.main-news-cat,.apk-games-card__version,.version,time"
+            ):
+                text = label(field)
+                if VISION_DATE.fullmatch(text):
+                    listed_date = text
+            version = next(
+                (
+                    v
+                    for el in card.select(
+                        ".apk-browse-card__version,.apk-games-card__version,.version,[itemprop=softwareVersion],.mainb-cat,.main-news-cat"
+                    )
+                    if (v := vision_version(label(el)))
+                ),
+                "",
+            )
         if site == "combo":
             ver_el = card.select_one('[itemprop="softwareVersion"],[data-version-name]')
             if ver_el:
@@ -136,7 +235,11 @@ def listings(html, site):
             if not name:
                 continue
         key = pkg or url
-        if key in rows and (rows[key]["version_name"] or not version) and (rows[key]["icon_url"] or not icon):
+        if (
+            key in rows
+            and (rows[key]["version_name"] or not version)
+            and (rows[key]["icon_url"] or not icon)
+        ):
             continue
         rows[key] = dict(
             app_name=name,
@@ -150,7 +253,7 @@ def listings(html, site):
                 else ""
             ),
             updated_at=None,
-            _date=label(card.select_one(".apk-date,time,.update-date")),
+            _date=listed_date,
         )
     return list(rows.values())
 

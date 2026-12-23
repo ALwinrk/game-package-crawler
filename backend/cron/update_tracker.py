@@ -8,6 +8,8 @@ from backend.core.catalog import (
     listings,
     metadata,
     vision_package,
+    vision_detail_version,
+    vision_home,
     package_from_url,
     HOSTS,
 )
@@ -178,7 +180,12 @@ def _parse_iso_date(text: str) -> str | None:
 
 
 def date_of(text):
-    return _parse_cn_date(text or "") or _parse_iso_date(text or "")
+    if not isinstance(text,str):
+        return None
+    value = _parse_cn_date(text) or _parse_iso_date(text)
+    if not value or len(value)!=10 or value < "2008-01-01":
+        return None
+    return value
 
 
 def _extract_pkg_from_href(href):
@@ -304,7 +311,11 @@ async def enrich(row, site):
         meta = metadata(soup)
         if site == "vision":
             row["package_name"] = vision_package(soup)
-        if not row["version_name"]:
+            row["version_name"]=vision_detail_version(soup) or row["version_name"]
+            img=soup.select_one('meta[property="og:image"][content]')
+            if not row.get("icon_url") and img and img["content"].startswith("https://"):
+                row["icon_url"]=img["content"]
+        elif not row["version_name"]:
             row["version_name"] = meta.get("softwareVersion", "")
         if not row["updated_at"]:
             dates = [meta.get("dateModified")]
@@ -316,7 +327,8 @@ async def enrich(row, site):
                     or el.get("content")
                     or el.get_text(" ", strip=True)
                 )
-            dates.append(meta.get("datePublished"))
+            if site!="vision":
+                dates.append(meta.get("datePublished"))
             row["updated_at"] = next(
                 (d for text in dates if (d := date_of(text))), None
             )
@@ -361,6 +373,16 @@ STATUS = {}
 LOCKS = {s: asyncio.Lock() for s in SOURCES}
 
 
+_home_task=None
+
+
+async def vision_front():
+    global _home_task
+    if not _home_task or _home_task.done():
+        _home_task=asyncio.create_task(fetch_listing("https://apkvision.org/"))
+    return await asyncio.shield(_home_task)
+
+
 async def collect(source, stats, full_refresh=False):
     if source.startswith(("apkpure","apkcombo")) and (bridge.paired.exists() or source in ("apkpure_intl","apkcombo_new")):
         return await storefront.panel(source,stats,full_refresh)
@@ -382,7 +404,10 @@ async def collect(source, stats, full_refresh=False):
             conn.close()
     for site, url in endpoints(source, bool(cache)):
         try:
-            page = parse_rows(await fetch_listing(url), site)
+            raw=await fetch_listing(url)
+            if site=="vision" and "home-games-" in raw:
+                raw=vision_home(raw,source)
+            page=parse_rows(raw,site)
             successes += 1
             for item in page:
                 key = item["package_name"] or item["detail_url"]
@@ -400,6 +425,20 @@ async def collect(source, stats, full_refresh=False):
                 break
         if site in ("pure", "combo"):
             await asyncio.sleep(1.25)
+    if source.startswith("apkvision") and (not successes or any(not r["version_name"] for r in rows.values())):
+        try:
+            cards=vision_home(await vision_front(),source)
+            if cards:
+                for item in parse_rows(cards,"vision"):
+                    key=item["detail_url"]
+                    if key in rows:
+                        for attr in ("version_name","icon_url"):
+                            rows[key][attr]=rows[key].get(attr) or item[attr]
+                    else:
+                        rows[key]=item
+                successes+=1
+        except (OSError,RuntimeError,ValueError) as exc:
+            logger.warning("APKVision 首页未补全 {}",exc)
     if not successes:
         raise RuntimeError(errors[0] if errors else "无可用入口")
     targets = []
@@ -510,12 +549,13 @@ async def save_incremental(source: str, items: list[dict]) -> None:
                         "DELETE FROM daily_updates WHERE source=? AND detail_url=? AND package_name LIKE '@%'",
                         (source, item["detail_url"]),
                     )
-                if not item.get("updated_at") or not item.get("version_name") or not item.get("version_code"):
+                if not all(item.get(f) for f in ("updated_at","version_name","version_code","icon_url")):
                     previous = conn.execute(
-                        "SELECT updated_at,version_name,version_code FROM daily_updates WHERE source=? AND package_name=?",
+                        "SELECT updated_at,version_name,version_code,icon_url FROM daily_updates WHERE source=? AND package_name=?",
                         (source, item["package_name"]),
                     ).fetchone()
                     if previous:
+                        item["icon_url"]=item.get("icon_url") or previous[3] or ""
                         if not item.get("version_name") or item.get("version_name")==previous[1]:
                             item["updated_at"] = item.get("updated_at") or previous[0]
                         if (

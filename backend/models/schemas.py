@@ -33,6 +33,7 @@ class ApkInfo:
     whats_new: str | None = None             # 更新内容 (v2.5)
 
     listing: str | None = None
+    english_title: str | None = None
 
     @property
     def ok(self) -> bool:

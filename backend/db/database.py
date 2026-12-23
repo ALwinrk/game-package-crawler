@@ -133,12 +133,20 @@ def init_db() -> None:
     """)
 
     conn.executescript("""
+        CREATE TABLE IF NOT EXISTS verified_details(source TEXT,pkg TEXT,url TEXT,name TEXT,version TEXT,modified TEXT,checked TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(source,pkg));
+        CREATE TABLE IF NOT EXISTS detail_attempts(source TEXT,pkg TEXT,checked TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(source,pkg));
         CREATE TABLE IF NOT EXISTS chrome_links(source TEXT,pkg TEXT,url TEXT,PRIMARY KEY(source,pkg));
         CREATE TABLE IF NOT EXISTS discoveries(pkg TEXT PRIMARY KEY,first_seen TEXT DEFAULT CURRENT_TIMESTAMP);
         INSERT OR IGNORE INTO discoveries(pkg,first_seen)
         SELECT package_name,min(fetched_at) FROM daily_updates WHERE package_name NOT LIKE '@%' GROUP BY package_name;
         CREATE TABLE IF NOT EXISTS panel_history(source TEXT,pkg TEXT,version TEXT,seen TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(source,pkg,version));
     """)
+    # Remove only dates accidentally saved as Vision versions by earlier releases.
+    from backend.core.catalog import VISION_DATE
+    conn.create_function("bad_vision_version",1,lambda text:int(bool(VISION_DATE.fullmatch((text or "").strip()))))
+    conn.execute("UPDATE daily_updates SET version_name='',version_code='' WHERE source LIKE 'apkvision%' AND bad_vision_version(version_name)")
+    conn.execute("DELETE FROM panel_history WHERE source LIKE 'apkvision%' AND bad_vision_version(version)")
+    conn.execute("UPDATE daily_updates SET updated_at=NULL WHERE updated_at LIKE '0001-%'")
     conn.commit()
 
 

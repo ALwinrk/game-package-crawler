@@ -41,10 +41,15 @@ function readPage(kind,origin){
  const parts=[]
  for(const node of nodes){
   const copy=node.cloneNode(true)
+  const originals=node.querySelectorAll('img')
+  copy.querySelectorAll('img').forEach((img,i)=>{
+   const src=originals[i].currentSrc
+   if(!img.hasAttribute('data-src') && src?.startsWith('https://'))img.setAttribute('data-src',src)
+  })
   copy.querySelectorAll('script,style,form,iframe,input,textarea,svg').forEach(el=>el.remove())
   for(const el of [copy,...copy.querySelectorAll('*')]){
    for(const attr of [...el.attributes]){
-    if(!/^(class|title|href|src|srcset|alt|rel|type|content|itemprop|data-(src|dt-app|dt-pkg|dt-package-name|dt-version_code|dt-version))$/.test(attr.name))el.removeAttribute(attr.name)
+    if(!/^(class|title|href|datetime|src|srcset|alt|rel|type|content|itemprop|data-(src|original|lazy-src|dt-app|dt-pkg|dt-package-name|dt-version_code|dt-version))$/.test(attr.name))el.removeAttribute(attr.name)
    }
   }
   parts.push(copy.outerHTML)

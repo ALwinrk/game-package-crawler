@@ -74,7 +74,7 @@
             <span v-else class="no-version">-</span>
           </template>
         </el-table-column>
-        <el-table-column prop="release_date" label="发布日期" width="120">
+        <el-table-column prop="release_date" label="版本日期" width="120">
           <template #default="{ row }">
             <span v-if="row.release_date">{{ row.release_date }}</span>
             <span v-else class="no-version">-</span>
@@ -162,7 +162,7 @@ const visible=computed(()=>store.results.filter(r=>{
     case '有查询异常':return failed.value.includes(r)
     case '有版本差异':return new Set(sources.map(x=>x.version).filter(Boolean)).size>1
     case '有未找到':return sources.some(x=>x.listing==='未找到')
-    case '已收录':return sources.some(x=>x.listing==='已收录'||x.version)
+    case '已收录':return sources.some(x=>x.listing==='已收录'||(x.version&&!x.error))
     default:return true
   }
 }))
@@ -312,6 +312,7 @@ async function extractAndDownload(row: RowData) {
 
 .source-name { font-weight: 600; }
 
+.source-table :deep(.el-tag){white-space:normal;height:auto;line-height:1.5;padding:3px 6px;max-width:100%;overflow-wrap:anywhere}
 .source-table {
   border-radius: var(--radius-md);
   overflow: hidden;

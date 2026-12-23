@@ -305,6 +305,8 @@ async def _query(mode, package, expected_version, expected_version_code, force):
             compare_status=CompareStatus.ERROR,
         )
     results = await _fetch_scrapers(package, scrapers)
+    from backend.core.storefront import supplement
+    await supplement(results,package)
     result = _build_fetch_result(
         package, results, expected_version, expected_version_code
     )

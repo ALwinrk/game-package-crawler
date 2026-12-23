@@ -67,6 +67,7 @@ class GooglePlayScraper(BaseScraper):
                     package=package,
                     error="Varies with device",
                     app_name=title or None,
+                    english_title=info_en.get("title"),
                     whats_new=whats_new_early or None,
                 )
 
@@ -92,6 +93,7 @@ class GooglePlayScraper(BaseScraper):
                 detail_url=f"https://play.google.com/store/apps/details?id={package}&hl=zh_CN",
                 abis=[],
                 app_name=title or None,
+                english_title=info_en.get("title"),
                 whats_new=whats_new_early or None,
             )
         except ImportError:
