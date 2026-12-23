@@ -23,22 +23,24 @@ jobs:
           python -m playwright install --no-shell chromium
       - name: Package diagnostic only
         run: |
-          python -m PyInstaller --onefile --clean -p . --collect-all playwright --name GameCrawler-Diagnostic diagnostic/probe.py
+          python -m PyInstaller --onefile --clean -p . --collect-all playwright --name GameCrawler-Diagnostic2 diagnostic/probe.py
           if ($LASTEXITCODE) { exit 1 }
           $chrome = python -c "from playwright.sync_api import sync_playwright; pw=sync_playwright().start(); print(pw.chromium.executable_path); pw.stop()"
           if (!(Test-Path $chrome)) { throw 'No full Chromium' }
           Copy-Item (Split-Path $chrome) dist/chromium -Recurse
           Copy-Item diagnostic/README.txt dist/
-          Get-FileHash dist/GameCrawler-Diagnostic.exe | Format-List
+          Copy-Item diagnostic/TestExtension dist/TestExtension -Recurse
+          Get-FileHash dist/GameCrawler-Diagnostic2.exe | Format-List
       - name: Verify packaged EXE in headless and headed Chromium with offline pages
         run: |
-          ./dist/GameCrawler-Diagnostic.exe --self-test
+          ./dist/GameCrawler-Diagnostic2.exe --self-test
           if ($LASTEXITCODE) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
-          name: GameCrawler-Diagnostic-Lite-x64
+          name: GameCrawler-Round2-Lite-x64
           path: |
-            dist/GameCrawler-Diagnostic.exe
+            dist/GameCrawler-Diagnostic2.exe
             dist/README.txt
+            dist/TestExtension/
           retention-days: 30
           if-no-files-found: error

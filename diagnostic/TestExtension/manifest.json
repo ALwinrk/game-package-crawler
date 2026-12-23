@@ -1,0 +1,9 @@
+{
+  "manifest_version":3,
+  "name":"游戏诊断 2",
+  "version":"2.0.0",
+  "description":"点击一次，仅在 EXE 等待时检测 10 个固定页面。结果只交给本机诊断程序。",
+  "action":{"default_title":"游戏诊断 2 · 点击开始"},
+  "background":{"service_worker":"worker.js"},
+  "host_permissions":["https://apkcombo.com/*","https://apkpure.net/*","http://127.0.0.1/*"]
+}
