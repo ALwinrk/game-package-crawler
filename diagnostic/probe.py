@@ -341,16 +341,22 @@ def reason(exc):
 
 
 PKG = "com.garena.ffvn"
-for label, base in [
+for source_name, base in [
     ("Combo", "https://apkcombo.com/zh/"),
     ("Pure 中文", "https://apkpure.net/cn/"),
     ("Pure 国际", "https://apkpure.net/"),
 ]:
-    combo = label == "Combo"
+    combo = source_name == "Combo"
     TARGETS.extend(
         [
-            (label + " 包名搜索", base + ("search/" if combo else "search?q=") + PKG),
-            (label + " 详情", base + "free-fire-vn/" + PKG + ("/" if combo else "")),
+            (
+                source_name + " 包名搜索",
+                base + ("search/" if combo else "search?q=") + PKG,
+            ),
+            (
+                source_name + " 详情",
+                base + "free-fire-vn/" + PKG + ("/" if combo else ""),
+            ),
         ]
     )
 
@@ -584,7 +590,7 @@ def extension(offline=False):
                         else ctx.wait_for_event("serviceworker", timeout=15000)
                     )
                     w.evaluate(
-                        """async () => {await diagnose(async (url)=>({status:200,url,text:async()=>'<main>TEST</main>'}),0)}"""
+                        """async () => {await diagnose(async (url)=>({status:url.includes("latest-updates")?403:200,url,text:async()=>'<main>TEST</main>'}),0)}"""
                     )
                     t.join(6)
             if state["hits"] != len(TARGETS):
@@ -645,6 +651,37 @@ def main():
 
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
+        import io, contextlib
+
+        for index in (5, 7, 9):
+            u = TARGETS[index][1]
+            html = f'<link rel="canonical" href="{u}"><h1>Example</h1><span itemprop="softwareVersion">2.96.1</span><div class="ak-id__meta"><time datetime="2026-12-22"></time></div>'
+            message = inspect_page(u, 200, html, u)[0]
+            if "2.96.1" not in message or "2026-12-22" not in message:
+                raise RuntimeError("detail")
+        for index, html in [
+            (
+                4,
+                '<div class="akx-results"><div class="akx-row"><a class="akx-row__t" href="URL">Demo</a></div></div>',
+            ),
+            (
+                6,
+                '<div class="search-result-container"><div class="apk-list"><a class="apk-item" href="URL">Demo</a></div></div>',
+            ),
+        ]:
+            u = TARGETS[index][1]
+            if (
+                "命中完整包名"
+                not in inspect_page(
+                    u, 200, html.replace("URL", TARGETS[index + 1][1]), u
+                )[0]
+            ):
+                raise RuntimeError("search")
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            matrix(lambda u: (403, "", u), 0)
+        if output.getvalue().count("HTTP 403") != 10:
+            raise RuntimeError("403 isolation")
+        print("SEARCH_DETAIL_ISOLATION_OK")
         for i in range(3):
             run_browser(i, True)
         extension(True)
