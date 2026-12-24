@@ -1,4 +1,4 @@
-name: Windows v4.2.0
+name: Windows v4.3.0
 # Verify the extension against locally intercepted search pages.
 on:
   push:
@@ -40,7 +40,7 @@ jobs:
       - name: Self-test Windows executable
         run: |
           $exe = (Get-Item 'dist/*.exe').FullName
-          if ((Get-Item $exe).VersionInfo.ProductVersion -ne '4.2.0') { throw "Version mismatch" }
+          if ((Get-Item $exe).VersionInfo.ProductVersion -ne '4.3.0') { throw "Version mismatch" }
           & $exe --self-test
           if ($LASTEXITCODE -ne 0) { throw "Self-test failed" }
       - name: Bundle Windows and Chrome
@@ -49,11 +49,11 @@ jobs:
           from pathlib import Path
           import hashlib, json, zipfile
           exe, = Path("dist").glob("*.exe")
-          assert json.loads(Path("ChromeExtension/manifest.json").read_text(encoding="utf8"))["version"] == "4.2.0"
-          dest = Path("GamePackageCrawler-v4.2.0-Windows.zip")
+          assert json.loads(Path("ChromeExtension/manifest.json").read_text(encoding="utf8"))["version"] == "4.3.0"
+          dest = Path("GamePackageCrawler-v4.3.0-Windows.zip")
           with zipfile.ZipFile(dest,"w",zipfile.ZIP_DEFLATED,compresslevel=1) as z:
               z.write(exe,"GamePackageCrawler.exe")
-              for name in ("INSTALL.txt","Check.cmd","RELEASE-v4.2.0.md"):
+              for name in ("INSTALL.txt","Check.cmd","RELEASE-v4.3.0.md"):
                   z.write(name)
               for name in ("worker.js","manifest.json","pair.js","pair.html"):
                   z.write(Path("ChromeExtension")/name)
@@ -65,10 +65,10 @@ jobs:
           Path("SHA256SUMS.txt").write_text(checksum+"  "+dest.name+chr(10))
       - uses: actions/upload-artifact@v4
         with:
-          name: Windows-v4.2.0
+          name: Windows-v4.3.0
           compression-level: 0
           path: |
-            GamePackageCrawler-v4.2.0-Windows.zip
+            GamePackageCrawler-v4.3.0-Windows.zip
             SHA256SUMS.txt
           if-no-files-found: error
   release:
@@ -83,9 +83,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: Windows-v4.2.0
+          name: Windows-v4.3.0
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS.txt
-          gh release create v4.2.0 GamePackageCrawler-v4.2.0-Windows.zip SHA256SUMS.txt --target "$GITHUB_SHA" --title '游戏包名排查系统 v4.2.0' --notes-file RELEASE-v4.2.0.md
+          gh release create v4.3.0 GamePackageCrawler-v4.3.0-Windows.zip SHA256SUMS.txt --target "$GITHUB_SHA" --title '游戏包名排查系统 v4.3.0' --notes-file RELEASE-v4.3.0.md

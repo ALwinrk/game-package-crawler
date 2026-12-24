@@ -1,0 +1,132 @@
+<template>
+  <section class="hot">
+    <header>
+      <div><h2>热游更新 <small>与预约监控</small></h2>
+        <p>已读取 {{meta.sheets||0}} 张日期表 · {{meta.sync?.message}}
+          <span v-if="meta.sync?.total">{{meta.sync.completed}} / {{meta.sync.total}}</span>
+        </p>
+      </div>
+      <el-button @click="settings=true">只读同步设置</el-button>
+      <el-button type="primary" :loading="meta.sync?.busy" @click="sync('')">重扫全部日期</el-button>
+    </header>
+    <el-alert v-if="meta.sync?.failed?.length" type="warning" :closable="false"
+      :title="'读取失败 '+meta.sync.failed.length+' 张 · '+meta.sync.failed.slice(0,6).join('、')" />
+    <div class="bar">
+      <el-select style="width:175px" v-model="mode" @change="first">
+        <el-option v-for="(title,key) in filters" :key="key" :value="key" :label="title"/>
+      </el-select>
+      <el-input style="width:min(300px,100%)" v-model="q" placeholder="游戏名或包名" clearable @input="delayed"/>
+      <span>共 {{total}} 款 · 七天下载量降序</span>
+      <el-button @click="load">刷新列表</el-button>
+    </div>
+    <p>首次查询建立外部版本基准。已处理仅更新本机记录。预约时间为首次检测到可安装的时间。</p>
+    <el-table :data="items" row-key="id" max-height="570" stripe>
+      <el-table-column type="expand">
+        <template #default="{row:r}">
+          <div class="extra">
+            最近登记 {{r.day}} · 上次检测 {{r.checked?new Date(r.checked*1000).toLocaleString():'尚未检测'}}
+            <div v-for="e in r.events" :key="e.seq">{{e.stamp}}　{{e.kind}}　{{e.detail}}　{{e.done?'已处理':'待处理'}}</div>
+            <el-button size="small" @click="match(r)">修正包名</el-button>
+            <el-button v-if="r.pkg" size="small" @click="copy(r.pkg)">复制包名</el-button>
+            <el-button size="small" :disabled="r.low>=3" @click="act(r,'pause')">{{r.paused?'恢复':'暂停'}}</el-button>
+            <el-button size="small" v-if="r.res" @click="act(r,'track')">转版本监控</el-button>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="游戏 / 包名" min-width="260">
+        <template #default="{row:r}">
+          <div class="identity">
+            <el-avatar shape="square" :size="40" :src="r.icon||undefined">{{r.name.slice(0,1)}}</el-avatar>
+            <div><strong>{{r.name}}</strong><br><small>{{r.pkg||'待匹配'}}</small></div>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="七日下载" width="96"><template #default="{row:r}">{{r.n??'—'}}</template></el-table-column>
+      <el-table-column label="来源 · 基准 → 最新" min-width="238">
+        <template #default="{row:r}">
+          <div v-for="v in r.versions" :key="v.source"><small>{{v.source}}</small> {{v.base}}{{v.bc?' ('+v.bc+')':''}} → <b>{{v.current}}{{v.cc?' ('+v.cc+')':''}}</b></div>
+          <span v-if="r.launched">首次可安装 {{r.launched}}</span>
+          <small v-else-if="r.problem">{{r.problem}}</small>
+        </template>
+      </el-table-column>
+      <el-table-column label="状态" width="132"><template #default="{row:r}">
+        <el-tag :type="r.pending?'danger':r.res?'warning':'info'">{{r.pending?(r.res?'预约可安装':'待更新'):r.low>=3?'低下载暂停':r.paused?'暂停':!r.pkg?'待匹配':r.res?(r.launched?'可安装':'预约监控'):'版本监控'}}</el-tag>
+      </template></el-table-column>
+      <el-table-column label="操作" min-width="158"><template #default="{row:r}">
+        <el-button v-if="!r.pkg" link type="primary" @click="match(r)">绑定包名</el-button>
+        <el-button v-else-if="!r.paused&&r.low<3&&(!r.res||!r.launched)" link type="primary" @click="act(r,'check')">排查</el-button>
+        <el-button v-if="r.pending" link type="success" @click="act(r,'done')">已处理</el-button>
+      </template></el-table-column>
+    </el-table>
+    <el-pagination v-model:current-page="page" layout="prev,pager,next" :page-size="50" :total="total" @current-change="load"/>
+    <el-dialog v-model="settings" title="金山文档 · 仅读取国外游戏" width="min(520px,94vw)" append-to-body>
+      <p>粘贴分享链接，仅保存到本机。首次扫描全部日期，之后每半小时检查新表，最近一周每天复查。原文档不会被修改。</p>
+      <el-input v-model="url" placeholder="https://www.kdocs.cn/l/…" type="password" show-password/>
+      <p>也可以不设置链接，将 WPS 同步的工作簿放在程序目录 data/hot.xlsx。</p>
+      <template #footer><el-button type="primary" @click="sync(url.trim())">保存并同步</el-button></template>
+    </el-dialog>
+  </section>
+</template>
+<script setup lang="ts">
+import {ref,onMounted,onUnmounted,watch} from 'vue'
+import {ElMessage,ElMessageBox,ElNotification} from 'element-plus'
+import {useAppStore} from '../stores/app'
+const store=useAppStore(),emit=defineEmits(['count'])
+const filters={'':'全部记录',pending:'待处理',active:'热游监控',reserve:'预约监控',live:'已可安装',match:'待匹配',paused:'已暂停'}
+const mode=ref(''),q=ref(''),page=ref(1),total=ref(0),items=ref<any[]>([]),meta=ref<any>({})
+const settings=ref(false),url=ref('')
+let polling:number, debounce:number, token=0, last=-1
+async function api(path='',data?:any){
+  const r=await fetch(store.apiBase+'/api/hot'+path,{headers:{'X-Hot':'1','Content-Type':'application/json'},method:data?'POST':'GET',body:JSON.stringify(data)})
+  const v=await r.json()
+  if(!r.ok)throw Error(v.detail||'请求失败')
+  return v
+}
+async function load(){
+  const id=++token
+  try{
+    const v=await api('?'+new URLSearchParams({mode:mode.value,q:q.value,page:String(page.value)}))
+    if(id===token){items.value=v.items||[];total.value=v.total||0;meta.value=v}
+  }catch{ElMessage.warning('热游列表暂不可用')}
+}
+function first(){page.value=1;load()}
+function delayed(){clearTimeout(debounce);debounce=window.setTimeout(first,300)}
+async function poll(){
+  try{
+    const v=await api('/status')
+    if(!v.sync)return
+    meta.value=v
+    emit('count',v.pending)
+    if(v.pending&&v.seq!==last)ElNotification({title:'热游更新与预约监控',message:v.pending+' 款游戏待处理，点击查看',duration:9000,onClick:()=>{store.activeTab='hot';mode.value='pending';first()}})
+    last=v.seq
+    if(store.activeTab==='hot')await load()
+  }catch{}
+}
+async function sync(link:string){
+  try{await api('/sync',{url:link});url.value='';settings.value=false;ElMessage.success('已提交同步');await poll()}
+  catch(e:any){ElMessage.error(e.message)}
+}
+async function act(r:any,op:string,pkg=''){
+  try{await api('/'+r.id,{op,pkg,seq:r.events[0]?.seq||0});if(op==='check')ElMessage.success('已加入排查队列');await poll()}
+  catch(e:any){ElMessage.error(e.message)}
+}
+async function match(r:any){
+  try{const {value}=await ElMessageBox.prompt('确认区服和版本。更换包名将重建基准。',r.name,{inputValue:r.pkg});await act(r,'match',value)}catch{}
+}
+async function copy(s:string){await navigator.clipboard.writeText(s);ElMessage.success('已复制')}
+watch(()=>store.activeTab,x=>{if(x==='hot')load()})
+onMounted(()=>{poll();polling=window.setInterval(poll,15000)})
+onUnmounted(()=>{clearInterval(polling);clearTimeout(debounce)})
+</script>
+<style scoped>
+.hot{padding:16px;min-width:0}
+header,.bar,.identity{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header>div{margin-right:auto}
+h2{margin:0;font-size:21px}
+small,p,.bar span{font-size:13px;color:var(--el-text-color-secondary);font-weight:400}
+.bar{margin:18px 0 10px}
+.identity{flex-wrap:nowrap;overflow-wrap:anywhere}
+.identity .el-avatar{flex:none;background:#147771}
+.extra{padding:12px 26px;line-height:2}
+.el-pagination{margin-top:15px;justify-content:center}
+</style>

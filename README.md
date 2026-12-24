@@ -1,8 +1,8 @@
-# 游戏包名排查系统 v4.2.0
+# 游戏包名排查系统 v4.3.0
 
-[正式发布页](https://github.com/ALwinrk/game-package-crawler/releases/tag/v4.2.0) · [本版更新](RELEASE-v4.2.0.md) · [版本总历史](版本总历史.md) · [使用说明](使用说明.md)
+[正式发布页](https://github.com/ALwinrk/game-package-crawler/releases/tag/v4.3.0) · [本版更新](RELEASE-v4.3.0.md) · [版本总历史](版本总历史.md) · [使用说明](使用说明.md)
 
-**v4.2.0**　[安装和升级](INSTALL.txt) · 采集间隔控制、优先队列、批量断点恢复、虚拟滚动与库存分页。
+**v4.3.0**　[安装和升级](INSTALL.txt) · 国外游戏只读同步、热游更新和预约可安装提醒。
 
 Android APK 版本排查工具 — FastAPI + Vue 3 前后端分离架构。支持 6 大站点/数据源并发查询、实时更新游戏面板（APKPure/APKCombo/APKVision）、版本对比、内置异步下载（断点续传+重试+架构识别）、Excel 批量处理、记忆化输入、动态系统公告。
 
@@ -317,6 +317,7 @@ build_exe.bat
 
 | 版本 | 主要变更 |
 |------|----------|
+| [v4.3.0](RELEASE-v4.3.0.md) | 2026-12-24 · 新增热游更新和预约监控 |
 | [v4.2.0](RELEASE-v4.2.0.md) | 2026-12-24 · 优化采集节奏与大列表性能，增加批量断点恢复 |
 | [v4.1.1](RELEASE-v4.1.1.md) | 2026-12-23 · 重构面板，修正版本和日期，增加游戏名补搜及包名核验 |
 | [v4.1.0](RELEASE-v4.1.0.md) | 2026-12-23 · Chrome 自动采集、双语榜单、最新发布与精确搜索 |

@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec — 游戏包名爬虫系统 v4.2.0 单文件打包 (FastAPI + Vue3 + Chromium)."""
+"""PyInstaller spec — 游戏包名爬虫系统 v4.3.0 单文件打包 (FastAPI + Vue3 + Chromium)."""
 
 import os
 import sys

@@ -19,6 +19,7 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
 from backend.api.routes import router
+from backend import hot, hot_api, hot_sync
 from backend.config import get_settings
 from backend.core.network import display
 from backend.db.database import init_db, close_db
@@ -80,7 +81,7 @@ async def lifespan(app: FastAPI):
     )
     logger = get_logger()
     logger.info("=" * 60)
-    logger.info("游戏包名爬虫系统 v4.2.0 启动中...")
+    logger.info("游戏包名爬虫系统 v4.3.0 启动中...")
     logger.info("=" * 60)
 
     # 数据库 (同步, 极快)
@@ -142,7 +143,12 @@ async def lifespan(app: FastAPI):
     logger.info("启用站点: {}", ", ".join(settings.enabled_sites))
     logger.info("服务就绪 — 前端可访问 http://127.0.0.1:8000")
 
+    await asyncio.to_thread(hot.init)
+    monitors = [asyncio.create_task(fn()) for fn in (hot_sync.sync_loop,hot_api.monitor)]
     yield
+    for task in monitors:
+        task.cancel()
+    await asyncio.gather(*monitors,return_exceptions=True)
 
     # 关闭 — v3.0.1: 取消所有后台任务
     logger.info("正在关闭...")
@@ -165,7 +171,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="游戏包名爬虫系统",
     description="Android APK 版本排查工具 — 后端 API",
-    version="4.2.0",
+    version="4.3.0",
     lifespan=lifespan,
 )
 
@@ -189,6 +195,7 @@ app.add_middleware(
 
 from backend.core import bridge
 app.include_router(bridge.router)
+app.include_router(hot_api.router)
 app.include_router(router)
 
 

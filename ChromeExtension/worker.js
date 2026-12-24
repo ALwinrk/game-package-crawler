@@ -10,6 +10,7 @@ async function connect(){
  ws.onmessage=async e=>{
   const msg=JSON.parse(e.data)
   if(msg.ready){ready=true;return}
+  if(msg.hot){await hotNotice(msg);return}
   if(!msg.id || !hosts.includes(new URL(msg.url).origin))return
   const reply=await collect(msg)
   if(ws.readyState===1)ws.send(JSON.stringify({...reply,id:msg.id}))
@@ -95,3 +96,19 @@ async function readTaskTab(tab,url,kind){
   }
   return {error:previous?'parse':'timeout'}
 }
+
+async function hotNotice({seq,pending}){
+ await chrome.action.setBadgeBackgroundColor({color:'#c43c36'})
+ await chrome.action.setBadgeText({text:pending?String(pending):''})
+ const {lastAlert}=await chrome.storage.local.get('lastAlert')
+ if(!pending || lastAlert===seq)return
+ await chrome.notifications.create('hot',{
+  type:'basic',title:'热游更新 · 预约监控',
+  message:'有 '+pending+' 款游戏待处理，点击查看版本和上线状态。',
+  iconUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAABAUlEQVR4nO3ZMQ7CQBADQEIFn4UaHkDPa2kpaJCicLe79pno7AfsehJxScRyul0Oe85RXaAaA9QxQB0D1DGgldfjSZ3PBXzaUw1EwHdvnoEFWDcmGSiAra4Mg0+hVX5fZvhNAAN6+mENSEB/M6ABBoh2QhkwgFwbiAEAqPSoG6qAeoPihLmfA6gfYmVOHoA9ztPTkgDGW01uZgbAezdOTA4D2F9Y0fkxALt9YksAMKZ9dNc0z4GRlz+0sQswvn3/3jZA1b5zewOgbd/TYUH9xZSgnu/X+t5pTqG/jQHqGKCOAeoYoI4B6higjgHqGKCOAerAPupV2f0dMEAdA9QxQJ038IRiwVBYm5EAAAAASUVORK5CYII='
+ })
+ await chrome.storage.local.set({lastAlert:seq})
+}
+chrome.notifications.onClicked.addListener(id=>{
+ if(id==='hot')chrome.tabs.create({url:'http://127.0.0.1:8000/#hot'})
+})

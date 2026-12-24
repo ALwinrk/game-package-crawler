@@ -1,0 +1,216 @@
+import os
+import time
+from datetime import date, timedelta
+
+import pytest
+
+from backend import hot as h, hot_sync as sync, hot_api as api
+
+header = [
+    "国外游戏",
+    "发布平台",
+    "语言",
+    "是否新游",
+    "",
+    "下载链接",
+    "类型",
+    "架构",
+    "七天下载量",
+]
+
+
+def row(name, n="", flag="", pkg="org.example.demo"):
+    return [
+        name,
+        "",
+        "",
+        "" + flag,
+        "",
+        "https://play.google.com/store/apps/details?id=" + pkg,
+        "",
+        "",
+        n,
+    ]
+
+
+@pytest.fixture
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setattr(h, "DB", tmp_path / "hot.db")
+    h.init()
+
+
+def test_dates():
+    assert (
+        list(
+            h.dates(
+                ["12月24日（2） ", "1月2日 (3)", "非日期", "12月30日"],
+                date(2026, 12, 24),
+            )
+        )[-1][1]
+        == "2025-12-30"
+    )
+    assert (
+        h.package("https://apkpure.net/cn/demo/com.demo.player/download")
+        == "com.demo.player"
+    )
+    assert not h.package("https://invalid.example/?id=com.demo")
+    assert h.interval(dict(day="2020-01-02", n=3000, res=0)) == 86400
+
+
+def test_hot_rules(isolated):
+    sync.save(
+        "t",
+        "2026-01-01",
+        [
+            header,
+            row("Demo", 101),
+            row("电脑版", 900),
+            row("PC版", 900),
+            row("Other", 100),
+            row("预约游戏", "", "预约搭建"),
+            row("新游", "", "是"),
+            ["国内游戏"],
+            row("x", 200),
+        ],
+    )
+    assert api.listing()["total"] == 2
+    assert api.listing(mode="reserve")["total"] == 1
+    for i, v in enumerate([99, "", 100, 0, 180], 2):
+        for _ in range(2):
+            sync.save(str(i), f"2026-01-0{i}", [header, row("Demo", v)])
+        assert api.listing(mode="paused")["total"] == int(i == 5)
+    assert api.listing(mode="active")["total"] == 1
+    with pytest.raises(ValueError):
+        sync.save("6", "2026-01-06", [header])
+    assert api.listing(mode="active")["total"] == 1
+
+
+def test_versions(isolated):
+    sync.save("d", "2026-12-01", [header, row("Game", 900)])
+    with h.db() as c:
+        for source, v, code in [
+            ("a", "1.2", "10"),
+            ("b", "3.0", "50"),
+            ("a", "1.1", "9"),
+        ]:
+            h.observe(c, 1, source, v, code)
+        assert not c.execute("select * from alerts").fetchall()
+        h.observe(c, 1, "a", "1.2", "11")
+        h.observe(c, 1, "a", "1.2", "11")
+        assert not h.acknowledge(c, 1, 0)
+        assert h.acknowledge(c, 1, 1)
+        h.observe(c, 1, "a", "1.3", "12")
+    v = api.listing()["items"][0]
+    assert v["pending"] and len(v["events"]) == 2 and v["versions"][0]["bc"] == "11"
+    api.action(1, {"op": "match", "pkg": "com.other.demo"})
+    assert not api.listing()["items"][0]["versions"]
+
+
+def test_launch():
+    sample = '<link rel="canonical" href="https://play.google.com/store/apps/details?id=com.demo.test"><main><h1>Demo</h1><button>Install</button></main>'
+    assert api.launch_state(sample, "com.demo.test") == "可安装"
+    assert api.launch_state(sample, "com.demo.other") != "可安装"
+    assert (
+        api.launch_state(sample.replace("Install", "Pre-register"), "com.demo.test")
+        == "预约中"
+    )
+    assert (
+        api.launch_state(sample.replace("Demo", "Demo (Early Access)"), "com.demo.test")
+        == "测试中"
+    )
+
+
+def test_workbook(isolated, tmp_path, monkeypatch):
+    from openpyxl import Workbook
+
+    w = Workbook()
+    w.active.title = "非日期"
+    w.active.append(header)
+    w.active.append(row("ignore", 1000))
+    for i in range(3):
+        s = w.create_sheet(f"12月{24-i}日 (2)")
+        s.append(header)
+        s.append(row("demo", 200))
+        s.append(row("sample" + str(i), 100, "预约更新"))
+    monkeypatch.setattr(sync, "book", tmp_path / "test.xlsx")
+    monkeypatch.setattr(sync, "status", dict(completed=0, failed=[]))
+    w.save(sync.book)
+    sync.local(True)
+    assert api.listing()["total"] == 4 and sync.status["completed"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not os.getenv("TEST_CHROMIUM"), reason="needs Chromium")
+async def test_readonly_grid():
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as pw:
+        b = await pw.chromium.launch(executable_path=os.environ["TEST_CHROMIUM"])
+        page = await b.new_page()
+        await page.set_content(
+            """<div class="et-status-sheet-item selected"><div class="sheet-name">12月24日（2） </div></div>
+        <div class="name-box"><input class="edit-box" value="A1" onkeydown="if(event.key=='Enter')this.blur()"></div>
+        <script>document.addEventListener("copy",e=>{
+          e.preventDefault()
+          e.clipboardData.setData("text/plain","国外游戏\\t发布平台\\t语言\\t是否新游\\t\\t下载链接\\t类型\\t架构\\t七天下载量\\nDemo\\t\\t\\t\\t\\t\\t\\t\\t199")
+        })</script>"""
+        )
+        rows = await sync.read_tab(page, "12月24日（2） ")
+        assert h.parse(rows)["demo"][0] == 199
+        await b.close()
+
+
+def test_100k(isolated):
+    start = time.perf_counter()
+    for day in range(400):
+        rows = [header] + [
+            row(f"Demo{day*250+j}", 200 + j, "", f"org.example.game{day*250+j}")
+            for j in range(250)
+        ]
+        sync.save(str(day), (date.today() - timedelta(days=day)).isoformat(), rows)
+    end = time.perf_counter()
+    assert api.listing()["total"] == 100000
+    assert len(api.listing(page=2000)["items"]) == 50
+    assert api.listing(q="Demo99999")["total"] == 1
+    assert api.next_jobs()
+    print(
+        "Hot 100k ingest seconds",
+        round(end - start, 3),
+        "page+deep+search+queue ms",
+        round(1000 * (time.perf_counter() - end), 1),
+    )
+
+
+@pytest.mark.skipif(not os.getenv("TEST_CHROMIUM"), reason="needs built frontend")
+def test_panel(isolated):
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from playwright.sync_api import sync_playwright
+
+    dist = Path("frontend/dist")
+    if not (dist / "index.html").exists():
+        pytest.skip("build frontend")
+    sync.save("d", "2026-12-24", [header, row("Example Demo", 480)])
+
+    def handle(route):
+        path = urlsplit(route.request.url).path
+        if path == "/":
+            return route.fulfill(path=dist / "index.html", content_type="text/html")
+        if path.startswith("/assets/"):
+            return route.fulfill(
+                path=dist / "assets" / Path(path).name,
+                content_type="text/javascript" if path.endswith(".js") else "text/css",
+            )
+        if path.startswith("/api/hot"):
+            assert route.request.headers["x-hot"] == "1"
+            return route.fulfill(json=api.listing())
+        return route.fulfill(json={"status": "ready"} if path == "/api/ready" else {})
+
+    with sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=os.environ["TEST_CHROMIUM"]) as b:
+            page = b.new_page()
+            page.route("**/*", handle)
+            page.goto("http://127.0.0.1:8000/#hot")
+            page.get_by_text("Example Demo", exact=True).first.wait_for(timeout=10000)
+            page.get_by_text("只读同步设置", exact=True).click()
+            page.get_by_placeholder("https://www.kdocs.cn/l/…").wait_for(timeout=5000)

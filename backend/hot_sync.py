@@ -1,0 +1,214 @@
+"""Read dated worksheets through the public view, or a local WPS synced copy."""
+
+import asyncio
+import csv
+import io
+import re
+import time
+from datetime import date, timedelta
+from pathlib import Path
+
+from backend import hot
+
+config = Path("data/hot-url.txt")
+book = Path("data/hot.xlsx")
+status = dict(message="请设置只读链接", busy=False, total=0, completed=0, failed=[])
+wake = asyncio.Event()
+URL = re.compile(r"https://www\.kdocs\.cn/l/[a-zA-Z0-9_-]{5,100}")
+TAB = ".et-status-sheet-item .sheet-name"
+BOX = ".name-box input.edit-box"
+
+
+def schedule(names, full):
+    days = list(hot.dates(names, date.today()))
+    if not days:
+        raise ValueError("没有日期分表")
+    with hot.db() as c:
+        seen = dict(c.execute("SELECT title,checked FROM sheets"))
+    cutoff = (date.today() - timedelta(days=7)).isoformat()
+    return [
+        (t, d)
+        for i, (t, d) in enumerate(days)
+        if full
+        or t not in seen
+        or i == 0
+        or (d >= cutoff and time.time() - seen[t] >= 86400)
+    ]
+
+
+def save(title, day, rows):
+    with hot.db() as c:
+        hot.rebuild(c, hot.ingest(c, title, day, rows))
+
+
+def local(full):
+    from openpyxl import load_workbook
+
+    wb = load_workbook(book, read_only=True, data_only=True, keep_links=False)
+    try:
+        todo = schedule(wb.sheetnames, full)
+        status.update(total=len(todo))
+        for title, day in todo:
+            try:
+                save(title, day, wb[title].iter_rows(max_col=14, values_only=True))
+            except Exception:
+                status["failed"].append(title)
+            status["completed"] += 1
+    finally:
+        wb.close()
+
+
+async def read_range(page, address):
+    box = page.locator(BOX)
+    await box.click()
+    await box.press("Control+a")
+    await box.press_sequentially(address)
+    if (await box.input_value()).upper() != address:
+        raise ValueError("选区失败")
+    await box.press("Enter")
+    await page.wait_for_timeout(300)
+    # Only observe text supplied by this page's copy event. Never read the OS clipboard.
+    await page.evaluate("""() => {
+      window.__hotText = '';
+      if(window.__hotBound) return;
+      window.__hotBound=true;
+      const read=e=>{
+        const data=e.clipboardData;
+        if(!data)return;
+        const value=data.getData('text/plain');
+        if(value){window.__hotText=value;return}
+        const html=data.getData('text/html');
+        if(!html)return;
+        const doc=document.createElement('template');
+        doc.innerHTML=html;
+        window.__hotText=Array.from(doc.content.querySelectorAll('tr'),r=>
+          Array.from(r.cells,c=>c.textContent.replace(/[\\r\\n\\t]/g,' ')).join('\\t')).join('\\n');
+      };
+      document.addEventListener('copy',read);
+      window.addEventListener('copy',read);
+    }""")
+    await page.keyboard.press("Control+c")
+    await page.wait_for_function("window.__hotText.length>0", timeout=4500)
+    text = await page.evaluate("window.__hotText")
+    await page.keyboard.press("Escape")
+    return list(csv.reader(io.StringIO(text), delimiter="\t"))
+
+
+async def read_tab(page, title):
+    close = page.locator(
+        ".wps-login-panel__header button:has(.kd-icon-symbol_cross_two)"
+    ).first
+    if await close.is_visible():
+        await close.click()
+    tab = page.locator(TAB).filter(has_text=re.compile("^" + re.escape(title) + "$"))
+    await tab.evaluate("e=>e.scrollIntoView({block:'nearest',inline:'center'})")
+    await tab.click(timeout=2500)
+    await page.wait_for_function(
+        """name=>[...document.querySelectorAll(
+        '.et-status-sheet-item.selected .sheet-name')].some(e=>e.textContent===name)""",
+        arg=title,
+    )
+    await page.wait_for_timeout(900)
+    # Locate section boundaries first. Do not request data columns of other sections.
+    names = await read_range(page, "A1:A256")
+    start = next(
+        (i for i, r in enumerate(names) if r and hot.norm(r[0]) == "国外游戏"), None
+    )
+    if start is None:
+        raise ValueError("未找到国外游戏")
+    end = start
+    for j, r in enumerate(names[start + 1 :], start + 1):
+        v = hot.norm(r[0]) if r else ""
+        if re.fullmatch(
+            r"(国内|国产|PC|苹果|电脑|其他|主机|单机|网页)游戏.*", v, re.I
+        ) or (len(r) > 1 and hot.norm(r[1]) == "发布平台"):
+            break
+        if v:
+            end = j
+    if end == 255:
+        raise ValueError("分区超出安全范围，请使用同步副本")
+    rows = await read_range(page, f"A{start+1}:I{end+1}")
+    if (
+        not rows
+        or not rows[0]
+        or hot.norm(rows[0][0]) != "国外游戏"
+        or len(rows) < end - start + 1
+    ):
+        raise ValueError("读取不完整")
+    return rows
+
+
+async def online(url, full):
+    from backend.core.browser_manager import get_browser_manager
+
+    manager = get_browser_manager()
+    if not await manager.start():
+        raise RuntimeError("Chromium")
+    from backend.core.network import browser_proxy
+
+    # Dedicated context so long backfills do not occupy a scraper slot.
+    page = await manager._browser.new_page(
+        proxy=browser_proxy(url), accept_downloads=False
+    )
+    try:
+        page.set_default_timeout(8000)
+        await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        await page.locator(TAB).first.wait_for(state="attached", timeout=60000)
+        await page.wait_for_timeout(2500)
+        await page.keyboard.press("Escape")
+        names = await page.locator(TAB).all_text_contents()
+        todo = await asyncio.to_thread(schedule, names, full)
+        status.update(total=len(todo))
+        failures = 0
+        for title, day in todo:
+            try:
+                rows = await read_tab(page, title)
+                await asyncio.to_thread(save, title, day, rows)
+                failures = 0
+            except Exception as exc:
+                status["failed"].append(title)
+                if not isinstance(exc, (ValueError, StopIteration)):
+                    failures += 1
+            status["completed"] += 1
+            if failures >= 3:
+                break
+            await asyncio.sleep(1)
+    finally:
+        await page.close()
+
+
+async def sync_loop():
+    while True:
+        full = wake.is_set()
+        wake.clear()
+        status.update(busy=True, total=0, completed=0, failed=[], message="正在读取")
+        try:
+            url = (
+                config.read_text(encoding="utf-8-sig").strip()
+                if config.exists()
+                else ""
+            )
+            if URL.fullmatch(url):
+                await online(url, full)
+            elif book.exists():
+                await asyncio.to_thread(local, full)
+            else:
+                status.update(message="请设置金山链接或放入 data/hot.xlsx")
+            if url or book.exists():
+                status.update(
+                    message=(
+                        "部分分表读取失败，已保留旧数据，请检查复制权限或使用同步副本"
+                        if status["failed"]
+                        else "同步完成"
+                    )
+                )
+        except Exception as exc:
+            status.update(
+                message="读取失败，请检查链接、网络及工作表权限 · " + type(exc).__name__
+            )
+        finally:
+            status.update(busy=False)
+        try:
+            await asyncio.wait_for(wake.wait(), 1800)
+        except asyncio.TimeoutError:
+            pass
