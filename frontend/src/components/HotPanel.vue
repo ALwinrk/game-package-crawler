@@ -7,7 +7,7 @@
         </p>
       </div>
       <el-button @click="settings=true">只读同步设置</el-button>
-      <el-button type="primary" :loading="meta.sync?.busy" @click="sync('')">重扫全部日期</el-button>
+      <el-button type="primary" :loading="meta.sync?.busy" @click="sync('')">重扫近 30 天</el-button>
     </header>
     <el-alert v-if="meta.sync?.failed?.length" type="warning" :closable="false"
       :title="'读取失败 '+meta.sync.failed.length+' 张 · '+meta.sync.failed.slice(0,6).join('、')" />
@@ -60,7 +60,7 @@
     </el-table>
     <el-pagination v-model:current-page="page" layout="prev,pager,next" :page-size="50" :total="total" @current-change="load"/>
     <el-dialog v-model="settings" title="金山文档 · 仅读取国外游戏" width="min(520px,94vw)" append-to-body>
-      <p>粘贴分享链接，仅保存到本机。首次扫描全部日期，之后每半小时检查新表，最近一周每天复查。原文档不会被修改。</p>
+      <p>粘贴分享链接，仅保存到本机。首次扫描近 30 天，之后每半小时检查新表，最近一周每天复查。原文档不会被修改。</p>
       <el-input v-model="url" placeholder="https://www.kdocs.cn/l/…" type="password" show-password/>
       <p>也可以不设置链接，将 WPS 同步的工作簿放在程序目录 data/hot.xlsx。</p>
       <template #footer><el-button type="primary" @click="sync(url.trim())">保存并同步</el-button></template>

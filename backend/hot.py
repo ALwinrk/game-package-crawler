@@ -80,6 +80,8 @@ def package(link):
             return ""
         if url.hostname == "play.google.com":
             p = parse_qs(url.query).get("id", [""])[0]
+        elif url.hostname == "apkcombo.com" and "package=" in url.fragment:
+            p = parse_qs(url.fragment).get("package", [""])[0]
         elif url.hostname in (
             "apkpure.net",
             "apkpure.com",
@@ -97,6 +99,16 @@ def package(link):
         return ""
 
 
+def boundary(v):
+    return bool(
+        re.fullmatch(
+            r"(?:国内|国产|海外|PC|苹果|电脑|其他|主机|单机|网页)(?:新游|游戏).*|软件采集|国内手游.*",
+            norm(v),
+            re.I,
+        )
+    )
+
+
 def parse(rows):
     result = {}
     cols = None
@@ -112,11 +124,7 @@ def parse(rows):
             continue
         if cols is None:
             continue
-        if re.fullmatch(
-            r"(国内|国产|海外|PC|苹果|电脑|其他|小游戏|主机|单机|网页)游戏.*",
-            name,
-            re.I,
-        ) or any("下载量" in v for v in r[1:]):
+        if boundary(name) or any("下载量" in v for v in r[1:]):
             break
 
         def field(pattern):

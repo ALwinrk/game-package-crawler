@@ -20,8 +20,14 @@ TAB = ".et-status-sheet-item .sheet-name"
 BOX = ".name-box input.edit-box"
 
 
-def schedule(names, full):
-    days = list(hot.dates(names, date.today()))
+def schedule(names, full, today=None):
+    today = today or date.today()
+    since = (today - timedelta(days=29)).isoformat()
+    days = [
+        (title, day)
+        for title, day in hot.dates(names, today)
+        if since <= day <= today.isoformat()
+    ]
     if not days:
         raise ValueError("没有日期分表")
     with hot.db() as c:
@@ -37,9 +43,16 @@ def schedule(names, full):
     ]
 
 
-def save(title, day, rows):
+def save_batch(batch):
     with hot.db() as c:
-        hot.rebuild(c, hot.ingest(c, title, day, rows))
+        keys = set()
+        for title, day, rows in batch:
+            keys.update(hot.ingest(c, title, day, rows))
+        hot.rebuild(c, keys)
+
+
+def save(title, day, rows):
+    save_batch([(title, day, rows)])
 
 
 def seed(file):
@@ -68,12 +81,22 @@ def local(full):
     try:
         todo = schedule(wb.sheetnames, full)
         status.update(total=len(todo))
-        for title, day in todo:
-            try:
-                save(title, day, wb[title].iter_rows(max_col=14, values_only=True))
-            except Exception:
-                status["failed"].append(title)
-            status["completed"] += 1
+        with hot.db() as c:
+            keys = set()
+            for title, day in todo:
+                try:
+                    keys.update(
+                        hot.ingest(
+                            c,
+                            title,
+                            day,
+                            wb[title].iter_rows(max_col=9, values_only=True),
+                        )
+                    )
+                except ValueError:
+                    status["failed"].append(title)
+                status["completed"] += 1
+            hot.rebuild(c, keys)
     finally:
         wb.close()
 
@@ -139,9 +162,7 @@ async def read_tab(page, title):
     end = start
     for j, r in enumerate(names[start + 1 :], start + 1):
         v = hot.norm(r[0]) if r else ""
-        if re.fullmatch(
-            r"(国内|国产|PC|苹果|电脑|其他|主机|单机|网页)游戏.*", v, re.I
-        ) or (len(r) > 1 and hot.norm(r[1]) == "发布平台"):
+        if hot.boundary(v) or (len(r) > 1 and hot.norm(r[1]) == "发布平台"):
             break
         if v:
             end = j
@@ -179,20 +200,28 @@ async def online(url, full):
         names = await page.locator(TAB).all_text_contents()
         todo = await asyncio.to_thread(schedule, names, full)
         status.update(total=len(todo))
+        batch = []
         failures = 0
         for title, day in todo:
             try:
                 rows = await read_tab(page, title)
-                await asyncio.to_thread(save, title, day, rows)
+                if not hot.parse(rows):
+                    raise ValueError("空表")
+                batch.append((title, day, rows))
                 failures = 0
             except Exception as exc:
                 status["failed"].append(title)
                 if not isinstance(exc, (ValueError, StopIteration)):
                     failures += 1
             status["completed"] += 1
+            if len(batch) >= 10:
+                await asyncio.to_thread(save_batch, batch)
+                batch = []
             if failures >= 3:
                 break
             await asyncio.sleep(1)
+        if batch:
+            await asyncio.to_thread(save_batch, batch)
     finally:
         await page.close()
 

@@ -50,7 +50,7 @@ jobs:
           import hashlib, json, zipfile
           exe, = Path("dist").glob("*.exe")
           assert json.loads(Path("ChromeExtension/manifest.json").read_text(encoding="utf8"))["version"] == "4.3.0"
-          dest = Path("GamePackageCrawler-v4.3.0-Windows-R2.zip")
+          dest = Path("GamePackageCrawler-v4.3.0-Windows.zip")
           with zipfile.ZipFile(dest,"w",zipfile.ZIP_DEFLATED,compresslevel=1) as z:
               z.write(exe,"GamePackageCrawler.exe")
               for name in ("INSTALL.txt","Check.cmd","RELEASE-v4.3.0.md"):
@@ -62,14 +62,14 @@ jobs:
           with dest.open("rb") as f:
               checksum=hashlib.file_digest(f,"sha256").hexdigest()
           print(checksum)
-          Path("SHA256SUMS-R2.txt").write_text(checksum+"  "+dest.name+chr(10))
+          Path("SHA256SUMS.txt").write_text(checksum+"  "+dest.name+chr(10))
       - uses: actions/upload-artifact@v4
         with:
           name: Windows-v4.3.0
           compression-level: 0
           path: |
-            GamePackageCrawler-v4.3.0-Windows-R2.zip
-            SHA256SUMS-R2.txt
+            GamePackageCrawler-v4.3.0-Windows.zip
+            SHA256SUMS.txt
           if-no-files-found: error
   release:
     needs: build
@@ -87,13 +87,14 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum -c SHA256SUMS-R2.txt
-          archive=GamePackageCrawler-v4.3.0-Windows-R2.zip
+          sha256sum -c SHA256SUMS.txt
+          archive=GamePackageCrawler-v4.3.0-Windows.zip
           printf '\n[本次修订源码](https://github.com/%s/archive/%s.zip)\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> RELEASE-v4.3.0.md
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           if gh release view v4.3.0 > /dev/null 2>&1; then
-            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v4.3.0" --jq .object.sha)" = "c36beaf770132069afd96a741442044d0d0a79b8"
-            gh release upload v4.3.0 "$archive" SHA256SUMS-R2.txt
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v4.3.0" --jq .object.sha)" = "e1ea9d156b6a11e3c678201b2dc4e7227819378d"
+            gh release upload v4.3.0 "$archive" SHA256SUMS.txt
             gh release edit v4.3.0 --notes-file RELEASE-v4.3.0.md
           else
-            gh release create v4.3.0 "$archive" SHA256SUMS-R2.txt --target "$GITHUB_SHA" --title '游戏包名排查系统 v4.3.0' --notes-file RELEASE-v4.3.0.md
+            gh release create v4.3.0 "$archive" SHA256SUMS.txt --target "$GITHUB_SHA" --title '游戏包名排查系统 v4.3.0' --notes-file RELEASE-v4.3.0.md
           fi

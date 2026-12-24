@@ -130,7 +130,8 @@ def test_workbook(isolated, tmp_path, monkeypatch):
     w.active.append(header)
     w.active.append(row("ignore", 1000))
     for i in range(3):
-        s = w.create_sheet(f"12月{24-i}日 (2)")
+        d = date.today() - timedelta(days=i)
+        s = w.create_sheet(f"{d.month}月{d.day}日 (2)")
         s.append(header)
         s.append(row("demo", 200))
         s.append(row("sample" + str(i), 100, "预约更新"))
@@ -164,12 +165,16 @@ async def test_readonly_grid():
 
 def test_100k(isolated):
     start = time.perf_counter()
+    batch = []
     for day in range(400):
         rows = [header] + [
             row(f"Demo{day*250+j}", 200 + j, "", f"org.example.game{day*250+j}")
             for j in range(250)
         ]
-        sync.save(str(day), (date.today() - timedelta(days=day)).isoformat(), rows)
+        batch.append((str(day), (date.today() - timedelta(days=day)).isoformat(), rows))
+        if len(batch) == 10:
+            sync.save_batch(batch)
+            batch = []
     end = time.perf_counter()
     assert api.listing()["total"] == 100000
     assert len(api.listing(page=2000)["items"]) == 50
@@ -238,3 +243,20 @@ def test_starter(isolated, tmp_path):
     sync.save("12月24日（2） ", "2026-12-24", [header, row("Example", 900)])
     sync.seed(f)
     assert api.listing()["items"][0]["n"] == 900
+
+
+def test_month(isolated):
+    selected = sync.schedule(
+        ["1月3日", "1月2日", "12月4日（2） ", "12月3日", "11月15日"],
+        True,
+        date(2027, 1, 2),
+    )
+    assert selected == [("1月2日", "2027-01-02"), ("12月4日（2） ", "2026-12-04")]
+    assert (
+        len(h.parse([header, row("Example", 600), ["国内新游"], row("Ignored", 300)]))
+        == 1
+    )
+    assert (
+        h.package("https://apkcombo.com/zh/apk-downloader/#package=org.example.demo")
+        == "org.example.demo"
+    )
