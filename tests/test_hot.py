@@ -66,6 +66,8 @@ def test_hot_rules(isolated):
             row("Demo", 101),
             row("电脑版", 900),
             row("PC版", 900),
+            row("Demo-PC（27年3.2上线）", "", "预约搭建"),
+            row("Demo(PC)", 999),
             row("Other", 100),
             row("预约游戏", "", "预约搭建"),
             row("新游", "", "是"),
@@ -214,3 +216,25 @@ def test_panel(isolated):
             page.get_by_text("Example Demo", exact=True).first.wait_for(timeout=10000)
             page.get_by_text("只读同步设置", exact=True).click()
             page.get_by_placeholder("https://www.kdocs.cn/l/…").wait_for(timeout=5000)
+
+
+def test_starter(isolated, tmp_path):
+    import json
+
+    f = tmp_path / "starter.json"
+    f.write_text(
+        json.dumps(
+            [
+                dict(
+                    day="2026-12-24",
+                    title="12月24日（2） ",
+                    rows=[header, row("Example", 200)],
+                )
+            ]
+        )
+    )
+    sync.seed(f)
+    assert api.status()["sheets"] == 0 and api.listing()["total"] == 1
+    sync.save("12月24日（2） ", "2026-12-24", [header, row("Example", 900)])
+    sync.seed(f)
+    assert api.listing()["items"][0]["n"] == 900

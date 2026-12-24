@@ -1,6 +1,6 @@
 ## 热游更新与预约监控
 
-下载 **GamePackageCrawler-v4.3.0-Windows.zip**。退出旧版，备份并保留 data、config.json 和 downloads，替换 EXE 与 ChromeExtension 后重新加载扩展，确认允许通知。安装步骤见 INSTALL.txt。
+下载 **GamePackageCrawler-v4.3.0-Windows-R2.zip**。R2 额外排除名称带 -PC 和括号日期的电脑版预约记录，系统版本仍为 4.3.0。退出旧版，备份并保留 data、config.json 和 downloads，替换 EXE 与 ChromeExtension 后重新加载扩展，确认允许通知。安装步骤见 INSTALL.txt。
 
 - 打开「热游更新 → 只读同步设置」，填写金山文档分享链接。首次尝试读取全部日期分表的「国外游戏」区域，排除电脑版。文档地址只保存在本机，程序不连接业务后台。
 - 七天下载量超过 100 加入监控。按日期去重，连续三个有效日期不超过 100 暂停，空白跳过，再次超过 100 恢复。超过 90 天未登记改为每日检查。

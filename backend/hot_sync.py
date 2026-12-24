@@ -3,6 +3,7 @@
 import asyncio
 import csv
 import io
+import json
 import re
 import time
 from datetime import date, timedelta
@@ -39,6 +40,25 @@ def schedule(names, full):
 def save(title, day, rows):
     with hot.db() as c:
         hot.rebuild(c, hot.ingest(c, title, day, rows))
+
+
+def seed(file):
+    """Optional private starter list. Never replace an existing monitoring database."""
+    if not file.is_file() or file.stat().st_size > 2_000_000:
+        return
+    with hot.db() as c:
+        if c.execute("SELECT 1 FROM entries LIMIT 1").fetchone():
+            return
+        keys = set()
+        for entry in json.loads(file.read_text(encoding="utf-8-sig")):
+            day = date.fromisoformat(entry["day"])
+            title = entry["title"]
+            if list(hot.dates([title], day)) != [(title, day.isoformat())]:
+                raise ValueError("初始名单日期错误")
+            keys.update(hot.ingest(c, title, day.isoformat(), entry["rows"]))
+            # A partial list must not mark a remote sheet as synchronized.
+            c.execute("DELETE FROM sheets WHERE title=?", (title,))
+        hot.rebuild(c, keys)
 
 
 def local(full):
@@ -178,6 +198,12 @@ async def online(url, full):
 
 
 async def sync_loop():
+    try:
+        await asyncio.to_thread(seed, Path("data/hot-seed.json"))
+    except (ValueError, KeyError, TypeError, OSError):
+        from loguru import logger
+
+        logger.warning("初始名单无法读取，继续正常同步")
     while True:
         full = wake.is_set()
         wake.clear()

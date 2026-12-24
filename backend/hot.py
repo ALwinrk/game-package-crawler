@@ -124,7 +124,7 @@ def parse(rows):
 
         flag = field("新游|状态|预约")
         if re.search(
-            r"电脑[端版]|(?<![a-z])pc\s*(?:端|版|电脑|$)|windows版|steam版",
+            r"电脑[端版]|(?<![a-z])pc(?![a-z0-9])|windows版|steam版",
             (name + " " + flag + " " + field("发布平台")).strip(),
             re.I,
         ) and not re.search("安卓|移植手机", name):
