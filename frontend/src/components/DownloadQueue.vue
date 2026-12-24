@@ -89,7 +89,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { Refresh, VideoPause, VideoPlay, Delete } from '@element-plus/icons-vue'
 import { useAppStore } from '../stores/app'
 
@@ -149,9 +149,13 @@ function formatSize(bytes: number): string {
   return `${n.toFixed(1)} ${units[i]}`
 }
 
+function refreshIfActive(){
+  if (store.activeTab==='download'&&!document.hidden) refresh()
+}
+watch(()=>store.activeTab,refreshIfActive)
 onMounted(() => {
-  refresh()
-  timer = setInterval(refresh, 3000)
+  refreshIfActive()
+  timer = setInterval(refreshIfActive, 3000)
 })
 
 onUnmounted(() => {

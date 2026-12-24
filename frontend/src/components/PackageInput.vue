@@ -52,6 +52,19 @@
 
         <el-checkbox v-model="store.forceLive">强制实时查询</el-checkbox>
         <el-button v-if="store.batchRunning" @click="store.paused=!store.paused">{{store.paused?'继续':'本项完成后暂停'}} · 已完成 {{store.results.length}}</el-button>
+        <el-button v-if="store.batchRunning" @click="store.cancelBatch">中止并保留断点</el-button>
+        <el-button v-else-if="store.resumeCount" :disabled="store.loading" @click="store.restoreBatch(true)">恢复上次排查 · 剩余 {{store.resumeCount}} 项</el-button>
+        <p v-if="store.resumeCount">开始新批量任务将替换上次断点。</p>
+        <p v-if="store.checkpointWarning">{{store.checkpointWarning}}</p>
+        <div v-if="store.batchRunning||store.quickResult" style="margin:10px 0">
+          <el-input v-if="store.batchRunning" v-model="store.quickPackage" placeholder="插入单个包名，优先于排队中的批量查询" @keyup.enter="store.quickCheck">
+            <template #append><el-button :loading="store.quickBusy" @click="store.quickCheck">优先排查</el-button></template>
+          </el-input>
+          <div v-if="store.quickResult">{{store.quickResult.package}}
+            <p v-for="(row,k) in store.quickResult.results" :key="k">{{k}} · {{row.version||row.listing||row.error||'暂无结果'}}</p>
+            <el-button text @click="store.quickResult=null">收起</el-button>
+          </div>
+        </div>
         <!-- 操作按钮 -->
         <el-row :gutter="14" class="action-row">
           <el-col :xs="24" :sm="8">
@@ -75,7 +88,7 @@
             <el-button
               :icon="Delete"
               @click="clearResults"
-              :disabled="!store.results.length"
+              :disabled="store.loading||!store.results.length"
               round
             >
               清空结果
@@ -163,6 +176,7 @@ async function applyMemo() {
 }
 
 async function startSearch() {
+  if(store.loading)return
   const pkgs = packages.value
   if (!pkgs.length) {
     ElMessage.warning({ message: '哎呀，还没输入包名呢！至少输入一个吧~', customClass: 'cyber-msg' })
@@ -172,9 +186,9 @@ async function startSearch() {
   if (pkgs.length === 1) {
     await store.doFetch(pkgs[0])
   } else {
-    ElMessage.info({ message: `正在并发排查 ${pkgs.length} 个包名，喝杯茶等一会吧 🍵`, customClass: 'cyber-msg' })
+    ElMessage.info({ message: `正在分批排查 ${pkgs.length} 个包名，喝杯茶等一会吧 🍵`, customClass: 'cyber-msg' })
     await store.doFetchBatch(pkgs)
-    ElMessage.success({ message: `🎉 排查完成: ${store.results.length}/${pkgs.length} 个！`, customClass: 'cyber-msg' })
+    if(!store.resumeCount)ElMessage.success({ message: `🎉 排查完成: ${store.results.length}/${pkgs.length} 个！`, customClass: 'cyber-msg' })
   }
 }
 

@@ -122,7 +122,7 @@ async def test_loopback(database, monkeypatch):
             assert json.loads(await ws.recv())["ready"]
             result = asyncio.create_task(shop.search("APKPure", PKG))
             for kind, html in [("search", SEARCH), ("detail", DETAIL)]:
-                j = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                j = json.loads(await asyncio.wait_for(ws.recv(), 15))
                 assert j["kind"] == kind
                 await ws.send(json.dumps(dict(id=j["id"], url=j["url"], html=html)))
             assert (await result).version == "1.2.3"

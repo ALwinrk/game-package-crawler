@@ -198,6 +198,7 @@ async def _do_fetch(data: dict[str, Any], query_fn) -> dict:
     if data.get("batch"):
         from backend.core import bridge
         bridge.priority.set(1)
+        await bridge.pace_batch()
     result = await query_fn(package, expected_version, expected_version_code, force=force)
 
     if save_memo and result.best_version:
@@ -232,7 +233,7 @@ async def fetch_batch(request: Request, data: dict[str, Any]):
                 item.get("expected_version_code"),
             ))
 
-    pkg_list = [(pkg, ev, evc) for pkg, ev, evc in parsed if pkg]
+    pkg_list = list(dict.fromkeys((pkg, ev, evc) for pkg, ev, evc in parsed if pkg))
     total = len(pkg_list)
     ws_mgr = get_ws_manager()
 
@@ -260,30 +261,7 @@ async def fetch_batch(request: Request, data: dict[str, Any]):
 
 # ── 批量 Excel ─────────────────────────────────────────────
 
-@router.post("/batch/upload")
-async def batch_upload(
-    file: UploadFile = File(...),
-):
-    """上传 Excel 文件并启动批量排查."""
-    # 安全检查: 扩展名 + MIME + 大小限制
-    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xls")):
-        raise HTTPException(400, "仅支持 .xlsx / .xls 文件")
-
-    allowed_mimes = {
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "application/vnd.ms-excel",
-        "application/octet-stream",
-    }
-    if file.content_type and file.content_type not in allowed_mimes:
-        raise HTTPException(400, f"不支持的文件类型: {file.content_type}")
-
-    content = await file.read()
-    max_size = 50 * 1024 * 1024  # 50MB
-    if len(content) > max_size:
-        raise HTTPException(400, f"文件过大 (最大 50MB, 当前 {len(content) // (1024*1024)}MB)")
-
-    if len(content) < 128:
-        raise HTTPException(400, "文件过小或损坏")
+def _read_excel(content):
     wb = openpyxl.load_workbook(BytesIO(content), read_only=True)
     ws = wb.active
 
@@ -318,13 +296,40 @@ async def batch_upload(
     if not packages:
         raise HTTPException(400, "Excel 中无有效数据")
 
+    return packages,pkg_col,evc_col,ev_col
+
+@router.post("/batch/upload")
+async def batch_upload(
+    file: UploadFile = File(...),
+):
+    """上传 Excel 文件并启动批量排查."""
+    # 安全检查: 扩展名 + MIME + 大小限制
+    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xls")):
+        raise HTTPException(400, "仅支持 .xlsx / .xls 文件")
+
+    allowed_mimes = {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/octet-stream",
+    }
+    if file.content_type and file.content_type not in allowed_mimes:
+        raise HTTPException(400, f"不支持的文件类型: {file.content_type}")
+
+    content = await file.read()
+    max_size = 50 * 1024 * 1024  # 50MB
+    if len(content) > max_size:
+        raise HTTPException(400, f"文件过大 (最大 50MB, 当前 {len(content) // (1024*1024)}MB)")
+
+    if len(content) < 128:
+        raise HTTPException(400, "文件过小或损坏")
+    packages,pkg_col,evc_col,ev_col=await asyncio.to_thread(_read_excel,content)
     task_id = f"batch_{uuid.uuid4().hex[:8]}"
     batch_task = BatchTask(
         task_id=task_id,
         filename=file.filename,
         packages=packages,
         excel_bytes=content,
-        pkg_col=pkg_col,
+        pkg_col=pkg_col+1,
         evc_col=evc_col or 0,
         ev_col=ev_col or 0,
     )
@@ -340,7 +345,8 @@ async def batch_upload(
     batch_task.on_progress(on_progress)
 
     manager = get_batch_manager()
-    await manager.enqueue(batch_task)
+    try: await manager.enqueue(batch_task)
+    except ValueError as exc:raise HTTPException(409,str(exc))
     asyncio.create_task(manager.run(batch_task))
 
     return {
@@ -394,7 +400,7 @@ async def batch_download_result(task_id: str):
     if task.status != "completed":
         raise HTTPException(400, "任务未完成")
 
-    output = BatchManager.export_to_excel(task)
+    output = await asyncio.to_thread(BatchManager.export_to_excel,task)
     BatchManager._cleanup_temp(task)
     return StreamingResponse(
         output,
@@ -616,6 +622,8 @@ async def config_update(data: dict[str, Any]):
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     reload_settings()
+    from backend.cron.update_tracker import wake
+    wake.set()
     await get_scraper_cache().clear()
     return {"ok": True}
 
@@ -632,8 +640,34 @@ async def cache_clear():
 
 # ── 每日更新面板 (v2.8.2) ──────────────────────────────────
 
+@router.get("/panel-page")
+def panel_page(source:str, page:int=1, size:int=100, q:str="", order:str="default"):
+    """Read a bounded page of the retained source beyond the overview limit."""
+    from backend.db.database import get_connection
+    if source not in _ALL_SOURCES or page<1 or page>1000000 or not 1<=size<=200 or len(q)>256:
+        raise HTTPException(422,"分页参数无效")
+    db=get_connection()
+    where="d.source=?"
+    args=[source]
+    if q.strip():
+        where+=" AND (instr(lower(d.app_name),lower(?)) OR instr(lower(d.package_name),lower(?)))"
+        args.extend([q.strip()]*2)
+    sort={"updated":"d.updated_at DESC","seen":"a.first_seen DESC"}.get(order,"COALESCE(d.updated_at,date(d.fetched_at)) DESC")
+    try:
+        db.execute("BEGIN")
+        total=db.execute("SELECT count(*) FROM daily_updates d WHERE "+where,args).fetchone()[0]
+        rows=db.execute(f"""SELECT d.*,a.first_seen,
+          (SELECT count(*) FROM panel_history WHERE source=d.source AND pkg=d.package_name) AS versions
+          FROM daily_updates d LEFT JOIN discoveries a ON a.pkg=d.package_name
+          WHERE {where} ORDER BY {sort}, d.id DESC LIMIT ? OFFSET ?""",[*args,size,(page-1)*size])
+        return {"total":total,"items":[dict(dict(r),package_name="" if r["package_name"].startswith("@") else r["package_name"]) for r in rows]}
+    finally:db.close()
+
 @router.get("/daily-updates")
-async def daily_updates(
+async def daily_updates(request: Request, source: str=Query(None), limit:int=Query(20)):
+    return await asyncio.to_thread(_daily_snapshot,request,source,limit)
+
+def _daily_snapshot(
     request: Request,
     source: str = Query(None),
     limit: int = Query(20),
@@ -648,7 +682,7 @@ async def daily_updates(
     if if_modified_since and last_mod:
         try:
             client_time = parsedate_to_datetime(if_modified_since)
-            if client_time >= last_mod:
+            if client_time >= last_mod.replace(microsecond=0):
                 return Response(status_code=304)
         except (ValueError, TypeError, LookupError):
             pass
@@ -670,7 +704,7 @@ async def daily_updates(
         for src in ("apkpure", "apkpure_intl", "apkcombo_new", "apkcombo", "apkcombo_trending", "apkvision_updated", "apkvision_new"):
             if source and source != src:
                 continue
-            src_limit = _display_limits.get(src, limit)
+            src_limit = max(1,min(500,_display_limits.get(src, limit)))
             sql = (
                 "SELECT app_name, icon_url, detail_url, package_name, "
                 "download_count, version_name, version_code, updated_at, "
@@ -787,7 +821,9 @@ async def refresh_status():
     from backend.cron.update_tracker import STATUS
     active = _refreshing_sources | {k for k,v in STATUS.items() if v["state"] == "采集中"}
     from backend.core import bridge
-    return {"chrome":bridge.status(),"running": bool(active), "sources": sorted(active), "details": STATUS}
+    from backend.cron.update_tracker import next_check
+    cfg=get_settings()
+    return {"next_check":next_check if cfg.auto_collect else None, "chrome":bridge.status(),"running": bool(active), "sources": sorted(active), "details": STATUS}
 
 
 def _parse_sources(body: dict[str, Any] | None) -> list[str]:

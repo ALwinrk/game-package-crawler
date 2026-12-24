@@ -1,3 +1,4 @@
+import {checkpoint} from './checkpoint'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 
@@ -191,8 +192,39 @@ export const useAppStore = defineStore('app', () => {
   // 批量查询多个包名
   const paused = ref(false)
   const batchRunning = ref(false)
-  const forceLive = ref(true)
-  async function doFetchBatch(packageNames: string[]) {
+  const forceLive = ref(false)
+  const resumeCount=ref(0)
+  const checkpointWarning=ref('')
+  const quickPackage=ref('')
+  const quickBusy=ref(false)
+  async function quickCheck(){
+    const name=quickPackage.value.trim()
+    if(!name||quickBusy.value)return
+    quickBusy.value=true
+    try{
+      const r=await fetch(apiBase.value+'/api/fetch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name,force:forceLive.value})})
+      if(!r.ok)throw Error()
+      quickResult.value=await r.json()
+    }catch{checkpointWarning.value='优先查询失败'}finally{quickBusy.value=false}
+  }
+  const quickResult=ref<FetchResult|null>(null)
+  function cancelBatch(){abortController?.abort()}
+  async function restoreBatch(start=false){
+    try{
+      const [meta,...done]=await checkpoint('load')
+      if(!meta||batchRunning.value)return
+      resumeCount.value=meta.names.length-done.length
+      if(!start||!resumeCount.value)return
+      packageInput.value=meta.names.join('\n')
+      fetchMode.value=meta.mode
+      expectedVersion.value=meta.expected.expected_version||''
+      expectedVersionCode.value=meta.expected.expected_version_code||''
+      forceLive.value=meta.live
+      await doFetchBatch(meta.names,done)
+    }catch{checkpointWarning.value='本机断点不可用'}
+  }
+  void restoreBatch()
+  async function doFetchBatch(packageNames: string[], restored?:FetchResult[]) {
     abortController?.abort()
     abortController = new AbortController()
     const signal = abortController.signal
@@ -201,23 +233,35 @@ export const useAppStore = defineStore('app', () => {
     const expected = {expected_version: expectedVersion.value || null, expected_version_code: expectedVersionCode.value || null}
     loading.value = batchRunning.value = true
     paused.value = false
-    results.value = []
+    results.value = restored||[]
+    const names=[...new Set(packageNames)]
+    batchTotal.value=names.length
+    const live=forceLive.value
+    let completed=results.value.length
+    const warn=()=>{checkpointWarning.value='无法保存断点，请保持页面打开'}
     try {
-      for (const pkg of new Set(packageNames)) {
+      if(!restored)await checkpoint('start',{names,mode,expected,live}).catch(warn)
+      resumeCount.value=0
+      for (const pkg of names.slice(completed)) {
         while(paused.value && !signal.aborted) await new Promise(r=>setTimeout(r,250))
         if(signal.aborted) break
         try {
           const resp=await fetch(apiBase.value+endpoint,{
             method:'POST',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({package:pkg,...expected,force:forceLive.value,batch:true}),signal
+            body:JSON.stringify({package:pkg,...expected,force:live,batch:true}),signal
           })
           if(!resp.ok) throw Error('HTTP '+resp.status)
-          results.value.push(await resp.json())
+          const row=await resp.json()
+          results.value.push(row)
         }catch(e){
           if(signal.aborted) break
           results.value.push({package:pkg,results:{},compare_status:'error',error:String(e)} as FetchResult)
         }
+        completed++
+        await checkpoint('append',JSON.parse(JSON.stringify(results.value.at(-1))),completed).catch(warn)
       }
+      if(completed===names.length)await checkpoint('clear').catch(warn)
+      else resumeCount.value=names.length-completed
     } finally {
       batchRunning.value = loading.value = paused.value = false
     }
@@ -284,7 +328,7 @@ export const useAppStore = defineStore('app', () => {
     darkMode, initDarkMode, toggleDark,
     // 业务
     activeTab, loading, packageInput, expectedVersion, expectedVersionCode,
-    paused, batchRunning, forceLive, fetchMode, results, batchTaskId, batchProgress, batchTotal,
+    quickPackage,quickBusy,quickResult,quickCheck,restoreBatch,resumeCount,cancelBatch,checkpointWarning, paused, batchRunning, forceLive, fetchMode, results, batchTaskId, batchProgress, batchTotal,
     downloadTasks, apiBase,
     latestResult,
     doFetch, doFetchBatch, checkMemo, saveMemo, submitDownload, refreshDownloads, extractLinks, connectGlobalWs,

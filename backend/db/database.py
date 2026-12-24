@@ -112,11 +112,8 @@ def init_db() -> None:
             conn.execute(f"ALTER TABLE daily_updates ADD COLUMN {col} {col_type}")
         except sqlite3.OperationalError:
             pass  # 列已存在, SQLite 不支持 IF NOT EXISTS
-    # v3.4: 先删旧的非唯一索引, 再建唯一索引 (支持 INSERT OR REPLACE 去重)
-    try:
-        conn.execute("DROP INDEX IF EXISTS idx_source_package")
-    except sqlite3.OperationalError:
-        pass
+    old=next((row for row in conn.execute("PRAGMA index_list('daily_updates')") if row[1]=="idx_source_package"),None)
+    if old and not old[2]:conn.execute("DROP INDEX idx_source_package")
     conn.execute("""
         CREATE UNIQUE INDEX IF NOT EXISTS idx_source_package
         ON daily_updates(source, package_name)
@@ -133,6 +130,10 @@ def init_db() -> None:
     """)
 
     conn.executescript("""
+        CREATE TABLE IF NOT EXISTS excel_checkpoint(digest TEXT,idx INTEGER,payload TEXT,saved TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(digest,idx));
+        CREATE INDEX IF NOT EXISTS idx_daily_sort ON daily_updates(source,COALESCE(updated_at,date(fetched_at)) DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS idx_daily_package ON daily_updates(package_name,source);
+        CREATE INDEX IF NOT EXISTS idx_daily_url ON daily_updates(source,detail_url);
         CREATE TABLE IF NOT EXISTS verified_details(source TEXT,pkg TEXT,url TEXT,name TEXT,version TEXT,modified TEXT,checked TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(source,pkg));
         CREATE TABLE IF NOT EXISTS detail_attempts(source TEXT,pkg TEXT,checked TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(source,pkg));
         CREATE TABLE IF NOT EXISTS chrome_links(source TEXT,pkg TEXT,url TEXT,PRIMARY KEY(source,pkg));

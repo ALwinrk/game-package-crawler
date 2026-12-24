@@ -47,6 +47,10 @@ class ScraperCache:
         key = self._make_key(package, mode)
         expiry = time.time() + ttl
         async with self._lock:
+            if len(self._store)>=2048:
+                now=time.time()
+                self._store={k:v for k,v in self._store.items() if v[1]>now}
+                if len(self._store)>=2048:self._store.pop(next(iter(self._store)))
             self._store[key] = (result, expiry)
             logger.debug("缓存写入: {} (TTL={}s)", key, ttl)
 

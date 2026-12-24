@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec — 游戏包名爬虫系统 v4.1.1 单文件打包 (FastAPI + Vue3 + Chromium)."""
+"""PyInstaller spec — 游戏包名爬虫系统 v4.2.0 单文件打包 (FastAPI + Vue3 + Chromium)."""
 
 import os
 import sys
@@ -12,6 +12,7 @@ _frontend_dist = PROJ_ROOT / "frontend" / "dist"
 _datas = []
 if _frontend_dist.exists():
     _datas.append((str(_frontend_dist / "index.html"), "frontend/dist"))
+    _datas.append((str(_frontend_dist / "icons.js"), "frontend/dist"))
     _datas.append((str(_frontend_dist / "assets"), "frontend/dist/assets"))
     print(f"[spec] Bundling Vue3 frontend from: {_frontend_dist}")
 else:

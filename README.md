@@ -1,8 +1,8 @@
-# 游戏包名排查系统 v4.1.1
+# 游戏包名排查系统 v4.2.0
 
-[正式发布页](https://github.com/ALwinrk/game-package-crawler/releases/tag/v4.1.1) · [本版更新](RELEASE-v4.1.1.md) · [版本总历史](版本总历史.md) · [使用说明](使用说明.md)
+[正式发布页](https://github.com/ALwinrk/game-package-crawler/releases/tag/v4.2.0) · [本版更新](RELEASE-v4.2.0.md) · [版本总历史](版本总历史.md) · [使用说明](使用说明.md)
 
-**v4.1.1**　[安装和升级](INSTALL.txt) · 自适应游戏面板、图标回退、APKVision 版本纠错、Combo 日期轮查与精确包名补搜。
+**v4.2.0**　[安装和升级](INSTALL.txt) · 采集间隔控制、优先队列、批量断点恢复、虚拟滚动与库存分页。
 
 Android APK 版本排查工具 — FastAPI + Vue 3 前后端分离架构。支持 6 大站点/数据源并发查询、实时更新游戏面板（APKPure/APKCombo/APKVision）、版本对比、内置异步下载（断点续传+重试+架构识别）、Excel 批量处理、记忆化输入、动态系统公告。
 
@@ -116,7 +116,7 @@ python backend/main.py
 
 浏览器访问: http://127.0.0.1:8000
 
-启动后立即采集。新安装默认每轮完成后等待 15 分钟再增量更新，已有配置继续生效。
+启动后立即采集。新安装默认每轮完成后等待 30 分钟再增量更新，旧默认值按新版迁移。
 
 ### 5. API 文档
 
@@ -202,7 +202,7 @@ python backend/main.py
   "scraper_concurrency": 6,
   "playwright_concurrency": 2,
   "batch_concurrency": 5,
-  "cache_ttl_seconds": 300,
+  "cache_ttl_seconds": 1800,
   "retry_times": 2,
   "retry_delay": 1.0,
   "request_timeout": 30.0,
@@ -210,7 +210,7 @@ python backend/main.py
   "proxy": "",
   "enabled_sites": ["google_play", "apkpure", "apkcombo", "apkmirror", "apkvision"],
   "google_play_cookie_path": "",
-  "update_check_interval": 900,
+  "update_check_interval": 1800,
   "daily_updates_pages": 3,
   "daily_updates_limit": 100,
   "frontend_poll_interval": 300,
@@ -235,7 +235,7 @@ python backend/main.py
 | `scraper_concurrency` | int | 6 | ✅ | 爬虫同时请求数 |
 | `playwright_concurrency` | int | 2 | ✅ | Playwright 浏览器并发页面上限 |
 | `batch_concurrency` | int | 5 | ✅ | 批量任务同时处理包名数 |
-| `cache_ttl_seconds` | int | 300 | ✅ | 爬虫结果缓存有效期 (5分钟) |
+| `cache_ttl_seconds` | int | 1800 | ✅ | 爬虫结果缓存有效期 (30分钟) |
 | `retry_times` | int | 2 | ✅ | 爬虫失败重试次数 |
 | `retry_delay` | float | 1.0 | ✅ | 重试间隔 (秒) |
 | `request_timeout` | float | 10.0 | ✅ | HTTP 请求超时 (秒) |
@@ -243,7 +243,7 @@ python backend/main.py
 | `proxy` | str | 空 | ✅ | HTTP/HTTPS 代理地址 |
 | `enabled_sites` | list | 5 站点全部启用 | ✅ | 启用的爬虫站点 |
 | `google_play_cookie_path` | str | `""` | ❌ | Google Play Cookie 文件路径，需重启生效 |
-| `update_check_interval` | int | 900 | ✅ | 定时抓取间隔 (15分钟) |
+| `update_check_interval` | int | 1800 | ✅ | 定时抓取间隔 (30分钟) |
 | `daily_updates_pages` | int | 3 | ✅ | 每个源抓取页数 |
 | `daily_updates_limit` | int | 100 | ✅ | API 默认返回条数 |
 | `frontend_poll_interval` | int | 300 | ✅ | 前端轮询间隔 (5分钟) |
@@ -317,6 +317,7 @@ build_exe.bat
 
 | 版本 | 主要变更 |
 |------|----------|
+| [v4.2.0](RELEASE-v4.2.0.md) | 2026-12-24 · 优化采集节奏与大列表性能，增加批量断点恢复 |
 | [v4.1.1](RELEASE-v4.1.1.md) | 2026-12-23 · 重构面板，修正版本和日期，增加游戏名补搜及包名核验 |
 | [v4.1.0](RELEASE-v4.1.0.md) | 2026-12-23 · Chrome 自动采集、双语榜单、最新发布与精确搜索 |
 | [v4.0.3](RELEASE-v4.0.3.md) | 2026-12-22 · APKCombo 接入 Chromium，面板增加版本列，搜索核对完整包名 |

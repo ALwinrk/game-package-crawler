@@ -67,6 +67,20 @@
           </el-row>
         </div>
 
+        <div class="setting-group">
+          <div class="group-title">采集与性能</div>
+          <el-form-item label="定时采集"><el-switch v-model="config.auto_collect" /></el-form-item>
+          <el-form-item label="自动间隔（分钟）"><el-input-number :model-value="config.update_check_interval/60" @change="v=>config.update_check_interval=Math.round((v||30)*60)" :min="1" :max="1440" /></el-form-item>
+          <el-form-item label="同站间隔（秒）"><el-input-number v-model="config.page_gap" :min="1" :max="120" /></el-form-item>
+          <el-form-item label="补查间隔（秒）"><el-input-number v-model="config.detail_gap" :min="1" :max="180" /></el-form-item>
+          <el-form-item label="批量间隔（秒）"><el-input-number v-model="config.batch_gap" :min="1" :max="120" /></el-form-item>
+          <el-form-item label="受限暂停（分钟）"><el-input-number v-model="config.cooldown_minutes" :min="1" :max="1440" /></el-form-item>
+          <el-form-item label="每源保留条数"><el-input-number v-model="config.panel_max_items" :min="300" :max="100000" :step="100" /></el-form-item>
+          <el-form-item label="图标缓存（MB）"><el-input-number v-model="config.icon_cache_mb" :min="0" :max="2048" :step="50" /></el-form-item>
+          <el-form-item label="长列表虚拟滚动"><el-switch v-model="config.virtual_list"/></el-form-item>
+          <el-form-item label="采集完成提示"><el-switch v-model="config.completion_notice"/></el-form-item>
+          <p>Pure 中英文站共享间隔。补查间隔不会短于同站间隔。图标设为 0 时清除额外缓存。调低保留条数会缩减近期列表，版本历史仍保留。</p>
+        </div>
         <!-- 重试 + 超时 -->
         <div class="setting-group">
           <div class="group-title">⏱️ 重试 & 超时</div>
@@ -224,12 +238,14 @@ async function showRoute() {
 const memoList = ref<any[]>([])
 
 const config = reactive({
+  auto_collect:true,update_check_interval:1800,page_gap:5,detail_gap:8,batch_gap:5,cooldown_minutes:30,
+  icon_cache_mb:500,virtual_list:true,completion_notice:false,panel_max_items:300,
   proxy: '',
   download_path: './downloads',
   scraper_concurrency: 4,
   download_concurrency: 3,
   batch_concurrency: 5,
-  cache_ttl_seconds: 300,
+  cache_ttl_seconds: 1800,
   retry_times: 2,
   retry_delay: 1.0,
   request_timeout: 30.0,
@@ -261,6 +277,7 @@ async function saveConfig() {
       const err = await resp.json().catch(() => ({ detail: `HTTP ${resp.status}` }))
       throw new Error(err.detail || `保存失败 (${resp.status})`)
     }
+    window.dispatchEvent(new CustomEvent("panel-settings",{detail:{...config}}))
     checks.value = {}
     await showRoute()
     ElMessage.success({ message: '💾 设置已保存！', customClass: 'cyber-msg' })

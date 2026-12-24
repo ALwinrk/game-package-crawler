@@ -80,7 +80,7 @@ async def lifespan(app: FastAPI):
     )
     logger = get_logger()
     logger.info("=" * 60)
-    logger.info("游戏包名爬虫系统 v4.1.1 启动中...")
+    logger.info("游戏包名爬虫系统 v4.2.0 启动中...")
     logger.info("=" * 60)
 
     # 数据库 (同步, 极快)
@@ -165,7 +165,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="游戏包名爬虫系统",
     description="Android APK 版本排查工具 — 后端 API",
-    version="4.1.1",
+    version="4.2.0",
     lifespan=lifespan,
 )
 
@@ -209,6 +209,10 @@ FRONTEND_DIST = Path(__file__).parent.parent / "frontend" / "dist"
 
 if (FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
+
+    @app.get("/icons.js")
+    async def icon_worker():
+        return FileResponse(FRONTEND_DIST / "icons.js",media_type="application/javascript",headers={"Cache-Control":"no-cache"})
 
     @app.get("/")
     @app.get("/{full_path:path}")

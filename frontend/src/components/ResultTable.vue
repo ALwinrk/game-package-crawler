@@ -1,10 +1,11 @@
 <template>
   <div v-if="store.results.length" style="display:flex;gap:12px;margin:12px 0;flex-wrap:wrap">
     <el-select v-model="filter" style="width:175px"><el-option v-for="opt in ['全部结果','有查询异常','有版本差异','有未找到','已收录']" :key="opt" :value="opt"/></el-select>
-    <el-button :disabled="store.loading || !failed.length" @click="retry">重试异常包名 ({{failed.length}})</el-button>
+    <el-button :disabled="store.loading || !failed.count" @click="retry">重试异常包名 ({{failed.count}})</el-button>
+    <el-pagination v-if="visible.length>50" v-model:current-page="page" :page-size="50" :total="visible.length" small :pager-count="5" layout="total,prev,pager,next"/>
   </div>
-  <div class="result-table" v-for="(result, idx) in visible" :key="result.package || idx" :style="{ animationDelay: `${idx * 0.08}s` }">
-    <el-card shadow="never" class="result-card animate-fade-in-up">
+  <div class="result-table" v-for="(result, idx) in paged" :key="result.package || idx" :style="{ animationDelay: `${idx * 0.08}s` }">
+    <el-card shadow="never" class="result-card" :class="{'animate-fade-in-up':visible.length<8}">
       <!-- 摘要 -->
       <template #header>
         <div class="result-header">
@@ -147,7 +148,7 @@
 </template>
 
 <script setup lang="ts">
-import {computed,ref} from 'vue'
+import {computed,ref,watch} from 'vue'
 import { Download, VideoPlay } from '@element-plus/icons-vue'
 import { useAppStore, type FetchResult, type SourceResult } from '../stores/app'
 import { ElMessage } from 'element-plus'
@@ -155,11 +156,24 @@ import { ElMessage } from 'element-plus'
 const store = useAppStore()
 
 const filter=ref('全部结果')
-const failed=computed(()=>store.results.filter(r=>r.error||Object.values(r.results).some(x=>x.error)))
-const visible=computed(()=>store.results.filter(r=>{
+const page=ref(1)
+watch(filter,()=>page.value=1)
+// Batch rows are appended one at a time. Index only the newly appended suffix.
+let indexed:FetchResult[]|undefined, processed=0, failures:FetchResult[]=[]
+const failed=computed(()=>{
+  const rows=store.results
+  if(indexed!==rows||processed>rows.length){indexed=rows;processed=0;failures=[]}
+  for(;processed<rows.length;processed++){
+    const r=rows[processed]
+    if(r.error||Object.values(r.results).some(x=>x.error))failures.push(r)
+  }
+  return {items:failures,count:failures.length}
+})
+const paged=computed(()=>visible.value.slice((page.value-1)*50,page.value*50))
+const visible=computed(()=>filter.value==='全部结果'?store.results:filter.value==='有查询异常'?failed.value.items.slice():store.results.filter(r=>{
   const sources=Object.values(r.results)
   switch(filter.value){
-    case '有查询异常':return failed.value.includes(r)
+
     case '有版本差异':return new Set(sources.map(x=>x.version).filter(Boolean)).size>1
     case '有未找到':return sources.some(x=>x.listing==='未找到')
     case '已收录':return sources.some(x=>x.listing==='已收录'||(x.version&&!x.error))
@@ -168,7 +182,7 @@ const visible=computed(()=>store.results.filter(r=>{
 }))
 async function retry(){
   const before=[...store.results]
-  const ids=failed.value.map(x=>x.package)
+  const ids=failed.value.items.map(x=>x.package)
   if(ids.length===1) await store.doFetch(ids[0])
   else await store.doFetchBatch(ids)
   const changed=new Map(store.results.map(x=>[x.package,x]))

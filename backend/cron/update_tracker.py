@@ -567,10 +567,17 @@ async def save_incremental(source: str, items: list[dict]) -> None:
                             )
                         item["version_name"] = item.get("version_name") or previous[1]
                 conn.execute(
-                    """INSERT OR REPLACE INTO daily_updates
+                    """INSERT INTO daily_updates
                        (source, icon_url, detail_url, app_name, package_name,
                         download_count, version_name, version_code, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(source,package_name) DO UPDATE SET
+                       icon_url=excluded.icon_url,detail_url=excluded.detail_url,app_name=excluded.app_name,
+                       download_count=excluded.download_count,version_name=excluded.version_name,
+                       version_code=excluded.version_code,updated_at=excluded.updated_at,fetched_at=CURRENT_TIMESTAMP
+                       WHERE (icon_url,detail_url,app_name,download_count,version_name,version_code,updated_at)
+                       IS NOT (excluded.icon_url,excluded.detail_url,excluded.app_name,excluded.download_count,
+                       excluded.version_name,excluded.version_code,excluded.updated_at)""",
                     (
                         source,
                         item.get("icon_url", ""),
@@ -761,6 +768,7 @@ async def record_success(source):
 
 
 async def fetch_source_with_circuit_breaker(source, full_refresh=False):
+    if LOCKS[source].locked(): return
     async with LOCKS[source]:
         stats = dict(
             state="采集中", count=0, new=0, last=STATUS.get(source, {}).get("last", "")
@@ -777,7 +785,7 @@ async def fetch_source_with_circuit_breaker(source, full_refresh=False):
                 )
                 return
             items = await collect(source, stats, full_refresh)
-            existing = _load_existing_packages(source)
+            existing = await asyncio.to_thread(_load_existing_packages,source)
             fresh = sum(r["package_name"] not in existing for r in items)
             if items:
                 if full_refresh and not stats.get("warning") and not source.startswith(("apkpure","apkcombo")):
@@ -810,10 +818,36 @@ async def update_once(full_refresh=False, sources=None):
     )
 
 
+last_auto = {}
+next_check = None
+wake = asyncio.Event()
+
+async def auto_update(sources=None):
+    import time
+    if not get_settings().auto_collect: return
+    now=time.monotonic()
+    due=[src for src in (sources or SOURCES) if now-last_auto.get(src,-1e8)>=max(60,get_settings().update_check_interval)]
+    if not due:return
+    token=bridge.automatic.set(True)
+    try:
+        for src in due: last_auto[src]=now
+        await update_once(sources=due)
+        for src in due:
+            if STATUS.get(src,{}).get("state")=="等待扩展": last_auto.pop(src,None)
+            else: last_auto[src]=time.monotonic()
+    finally:bridge.automatic.reset(token)
+
 async def run_periodic_updates():
+    import time
+    global next_check
     while True:
-        try:
-            await update_once()
-        except Exception:
-            logger.exception("定时刷新失败")
-        await asyncio.sleep(max(60, get_settings().update_check_interval))
+        wake.clear()
+        try: await auto_update()
+        except Exception:logger.exception("定时刷新失败")
+        cfg=get_settings()
+        interval=max(60,cfg.update_check_interval)
+        now=time.monotonic()
+        delay=max(1,min([interval]+[v+interval-now for v in last_auto.values()]))
+        next_check=round(time.time()+delay) if cfg.auto_collect else None
+        try: await asyncio.wait_for(wake.wait(),delay)
+        except asyncio.TimeoutError:pass

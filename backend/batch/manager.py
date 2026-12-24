@@ -11,6 +11,8 @@ import asyncio
 import os
 import tempfile
 import uuid
+import hashlib
+import json
 from io import BytesIO
 from pathlib import Path
 
@@ -47,6 +49,8 @@ class BatchTask:
         self._progress_callbacks: list[callable] = []
         # 原始 Excel 信息 (用于完成后在原文件写入结果)
         self.excel_bytes = excel_bytes
+        self.resume_key=hashlib.sha256(excel_bytes).hexdigest() if excel_bytes else task_id
+        self.restored=0
         self.pkg_col = pkg_col
         self.evc_col = evc_col
         self.ev_col = ev_col
@@ -77,7 +81,7 @@ class BatchTask:
             "id": self.id,
             "filename": self.filename,
             "total": self.total,
-            "completed": self.completed,
+            "completed": self.completed,"restored":self.restored,
             "status": self.status,
             "progress_pct": round(self.completed / self.total * 100, 1) if self.total else 0,
             "summary": {
@@ -102,10 +106,45 @@ class BatchManager:
 
     async def enqueue(self, task: BatchTask) -> None:
         """添加批量任务."""
-        await self._queue.put(task)
+        for old in list(self._active_tasks.values()):
+            if old.resume_key==task.resume_key and old.status in ("running","paused","pending"):
+                raise ValueError("同一文件正在排查")
+        finished=[t for t in self._active_tasks.values() if t.status in ("completed","cancelled")]
+        for old in finished[:-4]:
+            self._cleanup_temp(old)
+            self._active_tasks.pop(old.id,None)
         self._active_tasks[task.id] = task
         self._save_task(task)
         logger.info("批量任务已入队: {} ({} 行)", task.filename, task.total)
+
+    @staticmethod
+    def restore(task):
+        from backend.models.schemas import ApkInfo, CompareStatus
+        db=get_connection()
+        results={}
+        try:
+            db.execute("DELETE FROM excel_checkpoint WHERE saved < datetime('now','-7 days')")
+            db.commit()
+            for idx,raw in db.execute("SELECT idx,payload FROM excel_checkpoint WHERE digest=?",(task.resume_key,)):
+                v=json.loads(raw)
+                if idx>=task.total or v["package"]!=task.packages[idx][0]:continue
+                v["results"]={k:ApkInfo(**r) for k,r in v["results"].items()}
+                v["compare_status"]=CompareStatus(v["compare_status"])
+                results[idx]=FetchResult(**v)
+            return results
+        finally:db.close()
+
+    @staticmethod
+    def checkpoint(task,indices=None,result=None):
+        db=get_connection()
+        try:
+            if result is None:
+                db.execute("DELETE FROM excel_checkpoint WHERE digest=?",(task.resume_key,))
+            else:
+                raw=json.dumps(result.to_dict(),ensure_ascii=False)
+                db.executemany("INSERT OR REPLACE INTO excel_checkpoint(digest,idx,payload) VALUES(?,?,?)",((task.resume_key,i,raw) for i in indices))
+            db.commit()
+        finally:db.close()
 
     async def run(self, task: BatchTask):
         """执行批量任务（并发处理多个包名，默认5并发）.
@@ -116,12 +155,15 @@ class BatchManager:
         from backend.config import get_settings
         from backend.core.orchestrator import query_fast
 
-        task.status = "running"
+        if task.status=="cancelled":return
+        if task.status!="paused":task.status="running"
+        results_dict=await asyncio.to_thread(self.restore,task)
+        task.completed=task.restored=len(results_dict)
         self._save_task(task)
         await task.notify_progress()
 
         settings = get_settings()
-        batch_concurrency = getattr(settings, "batch_concurrency", 5)
+        batch_concurrency = min(32,max(1,getattr(settings, "batch_concurrency", 5)))
         semaphore = asyncio.Semaphore(batch_concurrency)
 
         async def _process_one(idx: int, pkg: str, ev: str | None, evc: str | None):
@@ -140,6 +182,9 @@ class BatchManager:
                 try:
                     from backend.core import bridge
                     bridge.priority.set(1)
+                    await bridge.pace_batch()
+                    while task.status=="paused": await asyncio.sleep(0.5)
+                    if task.status=="cancelled": return idx,None
                     result = await query_fast(pkg, ev, evc)
                 except Exception as e:
                     logger.warning("批量任务行 {} 失败: {} — {}", idx + 1, pkg, e)
@@ -151,27 +196,28 @@ class BatchManager:
                     )
                 return idx, result
 
-        # 创建所有协程（由 Semaphore 限流）
-        coros = [_process_one(i, pkg, ev, evc) for i, (pkg, ev, evc) in enumerate(task.packages)]
-
-        # 使用 as_completed 实时跟踪进度
-        results_dict: dict[int, FetchResult] = {}
-        for coro in asyncio.as_completed(coros):
-            if task.status == "cancelled":
-                break
-            idx, result = await coro
-            if result is not None:
-                results_dict[idx] = result
-                task.completed = len(results_dict)
-                # 进度推送（控制频率：每5个推送一次，或第一个/最后一个）
-                if task.completed % 5 == 0 or task.completed == 1:
+        groups={}
+        for i,row in enumerate(task.packages):
+            if i not in results_dict: groups.setdefault(tuple(row),[]).append(i)
+        jobs=iter(groups.items())
+        async def worker():
+            for row,indices in jobs:
+                if task.status=="cancelled": break
+                _,result=await _process_one(indices[0],*row)
+                if result is None: continue
+                await asyncio.to_thread(self.checkpoint,task,indices,result)
+                for idx in indices: results_dict[idx]=result
+                task.completed=len(results_dict)
+                if task.completed%5==0 or task.completed==1:
                     self._save_task(task)
                     await task.notify_progress()
+        await asyncio.gather(*(worker() for _ in range(min(len(groups),batch_concurrency))))
 
         # 按原始顺序排列结果
         if task.status != "cancelled":
             ordered = [results_dict[i] for i in sorted(results_dict.keys()) if i in results_dict]
             task.results = ordered
+            await asyncio.to_thread(self.checkpoint,task)
             task.status = "completed"
         else:
             # 取消后也保留已完成的结果
@@ -181,7 +227,7 @@ class BatchManager:
 
         # 流式持久化结果到临时文件，释放内存
         if ordered:
-            self._flush_results_to_temp(task, ordered)
+            await asyncio.to_thread(self._flush_results_to_temp,task,ordered)
 
         self._save_task(task)
         await task.notify_progress()
@@ -364,11 +410,13 @@ class BatchManager:
 
         # 写入数据
         filled = 0
+        result_iter=iter(task.results)
         for row in range(2, ws.max_row + 1):
             pkg = str(ws.cell(row, pkg_col).value or "").strip()
             if not pkg:
                 continue
-            r = result_map.get(pkg)
+            r = next(result_iter,None) if task.results and len(task.results)==task.total else result_map.get(pkg)
+            if r is not None and not isinstance(r,dict) and r.package!=pkg:r=result_map.get(pkg)
             for ci, (_, _, _, getter) in enumerate(columns):
                 if isinstance(r, dict):
                     # 从临时文件加载的 dict 格式，手动取值

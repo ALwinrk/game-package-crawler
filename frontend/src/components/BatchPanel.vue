@@ -8,6 +8,7 @@
         </div>
       </template>
 
+      <p>中断后 7 天内重新上传相同文件，可恢复已完成行。已恢复 {{restored}} 行。</p>
       <!-- 上传区 -->
       <el-upload
         ref="uploadRef"
@@ -75,6 +76,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 
 const store = useAppStore()
 
+const restored=ref(0)
 const batchStatus = ref('')
 const uploadRef = ref()
 const batchSummary = ref<any>(null)
@@ -92,17 +94,26 @@ function connectWs(taskId: string) {
 
   ws.onopen = () => {
     wsReconnectAttempts = 0
+    fetch(store.apiBase+'/api/batch/'+taskId).then(r=>r.json()).then(t=>{
+      if(taskId===store.batchTaskId&&t.id===taskId){
+        batchStatus.value=t.status
+        restored.value=t.restored||0
+        store.batchProgress=t.progress_pct
+        if(t.status==='completed')ws?.close()
+      }
+    }).catch(()=>{})
   }
 
   ws.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data)
       if (data.type === 'batch_progress') {
+        restored.value=data.data.restored||0
         store.batchProgress = data.data.progress_pct || 0
         batchStatus.value = data.data.status
         if (data.data.status === 'completed') {
           batchSummary.value = data.data.summary || {}
-          showCompletionDialog()
+          fetch(store.apiBase+'/api/config').then(r=>r.json()).then(c=>{if(c.completion_notice)showCompletionDialog()}).catch(()=>{})
           ws?.close()
         }
       }

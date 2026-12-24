@@ -7,7 +7,7 @@
   "retry_times": 2,
   "retry_delay": 1.0,
   "batch_concurrency": 5,
-  "cache_ttl_seconds": 300,
+  "cache_ttl_seconds": 1800,
   "proxy": "",
   "enabled_sites": [
     "google_play",
@@ -21,7 +21,7 @@
   "log_retention_days": 30,
   "request_timeout": 30.0,
   "stealth_timeout": 30.0,
-  "update_check_interval": 900,
+  "update_check_interval": 1800,
   "daily_updates_pages": 3,
   "daily_updates_limit": 100,
   "frontend_poll_interval": 300,

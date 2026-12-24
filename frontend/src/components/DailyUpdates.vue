@@ -18,8 +18,10 @@
     </header>
     <div class="connection">
       <span :class="chrome.connected?'ok':'problem'">● {{chrome.connected?'Chrome 已连接':chrome.paired?'等待重连':'扩展未配对'}}</span>
-      <span>任务 {{chrome.pending||0}}</span>
-      <span v-if="chrome.paused?.length" class="problem">暂停 {{chrome.paused.join('、')}}</span>
+      <span>任务 {{chrome.pending||0}} · 排队 {{chrome.waiting||0}}</span>
+      <span v-if="chrome.paused?.length" class="problem">暂停 {{chrome.paused.map((h:string)=>h+' '+Math.ceil((chrome.remaining?.[h]||0)/60)+' 分钟').join('、')}}</span>
+      <span v-if="nextCheck">下次检查 {{nextCheck}}</span>
+      <span v-if="activity" role="status">{{activity}}</span>
       <button @click="showStatus=!showStatus" :class="{problem:warnings}">采集状态{{warnings?' · '+warnings+' 项异常':''}} {{showStatus?'▴':'▾'}}</button>
       <button v-if="!chrome.connected" @click="pairChrome">复制配对码</button>
       <button @click="diagnostics=!diagnostics">安装与诊断 {{diagnostics?'▴':'▾'}}</button>
@@ -55,14 +57,17 @@
         <el-option label="更新日期从新到旧" value="updated" />
         <el-option label="首次发现从新到旧" value="seen" />
       </el-select>
-      <span>{{visible.length}} 款</span>
+      <button v-if="sourceSelected" class="layout archive" @click="archive=!archive">{{archive?'返回概览':'浏览库存'}}</button>
+      <span>{{archive?total:visible.length}} 款</span>
       <button class="layout" @click="single=!single">{{single?'自适应布局':'切换单列'}}</button>
     </div>
-    <div class="games" :class="{single}" :aria-busy="loading">
-      <article v-for="row in visible" :key="row.package_name||row.detail_url" class="game">
+    <el-pagination v-if="archive" v-model:current-page="page" small :pager-count="5" :page-size="100" :total="total" layout="prev,pager,next" />
+    <div ref="viewport" class="viewport" :class="{virtual}" @scroll.passive="trackScroll">
+    <div class="games" :class="{single}" :style="spacer" :aria-busy="loading">
+      <article v-for="row in rendered" :key="row.package_name||row.detail_url" class="game" :title="[row.app_name,row.package_name,row.version_name,row.sources].filter(Boolean).join(' · ')">
         <div class="icon">
           <img v-if="iconFor(row)" :key="iconFor(row)" :src="iconFor(row)" :alt="row.app_name" loading="lazy"
-            decoding="async" referrerpolicy="no-referrer" @error="failedIcons.add(($event.target as HTMLImageElement).src)">
+            decoding="async" referrerpolicy="no-referrer" @error="failedIcon($event)">
           <span v-else :title="row.app_name">{{row.app_name?.slice(0,1)}}</span>
         </div>
         <div class="identity">
@@ -80,13 +85,14 @@
         </div>
       </article>
     </div>
+    </div>
     <p v-if="!visible.length" class="empty">{{loading?'正在读取面板…':query?'没有符合条件的游戏':'本栏目暂无数据'}}</p>
     <Teleport to="body"><div v-if="ctxMenu.show" class="ctx-menu" :style="{left:ctxMenu.x+'px',top:ctxMenu.y+'px'}" @mouseleave="hideMenu"><button @click="copyPkg">复制包名</button></div></Teleport>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, watch, ref, reactive, onMounted, onUnmounted } from 'vue'
+import { shallowRef,computed, watch, ref, reactive, onMounted, onUnmounted } from 'vue'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useAppStore } from '../stores/app'
@@ -149,7 +155,7 @@ function clearSources() {
   selectedSources.value = []
   persistSources()
 }
-const data = ref<DailyData>({
+const data = shallowRef<DailyData>({
   apkpure_intl: [], apkcombo_new: [], apkpure: [], apkcombo: [], apkcombo_trending: [],
   apkvision_updated: [], apkvision_new: [],
   poll_interval: 300
@@ -166,6 +172,26 @@ async function pairChrome() {
 }
 const activeSource=ref('apkpure')
 const query=ref('')
+const term=ref('')
+let debounce:number
+watch(query,v=>{clearTimeout(debounce);debounce=window.setTimeout(()=>term.value=v.trim().toLowerCase(),300)})
+const notice=ref(false), useVirtual=ref(true), activity=ref(''), nextCheck=ref('')
+const archive=ref(false),page=ref(1),total=ref(0),stored=shallowRef<GameItem[]>([])
+const sourceSelected=computed(()=>allSources.some(s=>s.value===activeSource.value))
+let archivedRequest:AbortController|undefined
+async function loadArchive(){
+  archivedRequest?.abort()
+  if(!archive.value||!sourceSelected.value)return
+  const controller=archivedRequest=new AbortController()
+  try{
+    const params=new URLSearchParams({source:activeSource.value,q:term.value,page:String(page.value),order:order.value})
+    const r=await fetch(store.apiBase+'/api/panel-page?'+params,{signal:controller.signal})
+    if(!r.ok)throw Error()
+    const j=await r.json()
+    if(!controller.signal.aborted){total.value=j.total;stored.value=j.items}
+  }catch{if(!controller.signal.aborted)activity.value='读取库存失败'}
+}
+
 const order=ref('default')
 const single=ref(localStorage.getItem('catalog_layout')==='single')
 watch(single,value=>localStorage.setItem('catalog_layout',value?'single':'auto'))
@@ -201,6 +227,11 @@ const icons=computed(()=>{
   }
   return lookup
 })
+function failedIcon(e:Event){
+  const url=(e.target as HTMLImageElement).src
+  failedIcons.add(url)
+  navigator.serviceWorker?.controller?.postMessage({evict:url})
+}
 function iconFor(row:Entry){
   for(const raw of [row.icon_url,...(icons.value.get(row.package_name||row.detail_url)||[])]){
     if(!raw||!/^https?:\/\//i.test(raw))continue
@@ -229,13 +260,28 @@ const tabs=computed(()=>{
   return [{key:'all',label:'全部游戏',items:all},{key:'fresh',label:'首次发现 · 24h',items:all.filter(x=>x.stamp&&clock.value-x.stamp<86400000)},...groups]
 })
 const visible=computed(()=>{
-  const q=query.value.trim().toLowerCase()
+  if(archive.value)return stored.value.map(normalize)
+  const q=term.value
   const items=(tabs.value.find(t=>t.key===activeSource.value)?.items||[]).filter(r=>
     !q||[r.app_name,r.package_name].some(v=>v?.toLowerCase().includes(q)))
   if(order.value==='updated')items.sort((a,b)=>b.date.localeCompare(a.date))
   if(order.value==='seen')items.sort((a,b)=>b.stamp-a.stamp)
   return items
 })
+const viewport=ref<HTMLElement>(),width=ref(1200),scrollTop=ref(0),height=ref(720)
+const columns=computed(()=>single.value||width.value<=1150?1:2)
+const rowHeight=computed(()=>width.value<=515?172:116)
+const virtual=computed(()=>useVirtual.value&&visible.value.length>60)
+const first=computed(()=>virtual.value?Math.min(Math.max(0,Math.ceil(visible.value.length/columns.value)-1),Math.max(0,Math.floor(scrollTop.value/rowHeight.value)-5)):0)
+const last=computed(()=>Math.min(Math.ceil(visible.value.length/columns.value),first.value+Math.ceil(height.value/rowHeight.value)+12))
+const spacer=computed(()=>virtual.value?{paddingTop:first.value*rowHeight.value+'px',paddingBottom:(Math.ceil(visible.value.length/columns.value)-last.value)*rowHeight.value+'px',gridAutoRows:rowHeight.value+'px',gridTemplateColumns:'repeat('+columns.value+',minmax(0,1fr))'}:{})
+const rendered=computed(()=>virtual.value?visible.value.slice(first.value*columns.value,last.value*columns.value):visible.value)
+function trackScroll(){scrollTop.value=viewport.value?.scrollTop||0}
+let observer:ResizeObserver
+watch(activeSource,()=>{archive.value=false})
+watch([term,activeSource,order,archive],()=>{page.value=1;stored.value=[]})
+watch([term,activeSource,order,archive,page],loadArchive,{flush:'post'})
+watch([term,activeSource,order,archive,page,columns,virtual],()=>{scrollTop.value=0;if(viewport.value)viewport.value.scrollTop=0})
 function copyPackage(pkg:string){ctxMenu.pkg=pkg;copyPkg()}
 const comboTab = ref('popular')
 async function importList(event: Event, pure = false) {
@@ -291,7 +337,9 @@ async function fetchUpdates(force: boolean = false): Promise<boolean> {
     if (resp.status === 304) return true
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
     const json = await resp.json()
-    if(force) failedIcons.clear()
+    if(force || failedIcons.size>2000) failedIcons.clear()
+    if(archive.value)void loadArchive()
+    clock.value=Date.now()
     data.value = json
     lastFetchedAt.value = json.last_fetched_at || ''
     const lm = resp.headers.get('Last-Modified')
@@ -309,7 +357,7 @@ async function fetchUpdates(force: boolean = false): Promise<boolean> {
 
 function resetPollTimer(ms: number): void {
   if (pollTimer) clearInterval(pollTimer)
-  pollTimer = window.setInterval(() => fetchUpdates(), ms)
+  pollTimer = window.setInterval(() => {if(active()&&!loading.value)void fetchUpdates()}, Math.max(30000,ms))
 }
 
 const loadingIncr = ref(false)
@@ -334,26 +382,8 @@ const refreshPolling = ref(false)  // v3.5: 后台刷新轮询中
 function startRefreshPolling(label: string): void {
   if (refreshPolling.value) return
   refreshPolling.value = true
-  let attempts = 0
-  const maxAttempts = 24
-  const timer = refreshTimer = window.setInterval(async () => {
-    attempts++
-    await fetchUpdates(true)
-    try {
-      const sr = await fetch(`${store.apiBase}/api/daily-updates/refresh-status`)
-      const sj = await sr.json()
-      if (!sj.running || attempts >= maxAttempts) {
-        clearInterval(timer)
-        refreshPolling.value = false
-        if (attempts >= maxAttempts) ElMessage.warning(`${label}：等待超时，请稍后手动刷新面板`)
-        else if (selectedSources.value.some(s => sj.details?.[s]?.warning)) ElMessage.warning('部分数据源异常，请查看采集状态')
-        else ElMessage.success(`${label}完成`)
-      }
-    } catch {
-      clearInterval(timer)
-      refreshPolling.value = false
-    }
-  }, 5000)
+  activity.value=label+'进行中'
+  refreshTimer=window.setInterval(()=>{if(active())void updateHealth()},5000)
 }
 
 /** v3.6 fire-and-forget: 增量刷新 — 立即返回, 后台执行, 支持选择源 */
@@ -372,7 +402,7 @@ async function refreshIncremental(): Promise<void> {
     })
     const result = await resp.json()
     if (result.status === 'started') {
-      ElMessage.info('增量刷新已启动，后台抓取中...')
+      
       startRefreshPolling('增量刷新')
     } else if (result.status === 'busy') {
       ElMessage.warning('刷新已在后台运行中')
@@ -402,7 +432,7 @@ async function refreshFull(): Promise<void> {
     })
     const result = await resp.json()
     if (result.status === 'started') {
-      ElMessage.info('全量刷新已启动，后台抓取中...')
+      
       startRefreshPolling('全量刷新')
     } else if (result.status === 'busy') {
       ElMessage.warning('刷新已在后台运行中')
@@ -424,30 +454,68 @@ async function refresh(): Promise<void> {
 let refreshTimer: number | undefined
 const health = ref<Record<string, any>>({})
 let healthTimer: number | undefined
-async function updateHealth() {
-  clock.value=Date.now()
-  try {
-    const resp = await fetch(`${store.apiBase}/api/daily-updates/refresh-status`)
-    if (!resp.ok) return
-    const status=await resp.json()
-    chrome.value=status.chrome||{}
-    const next = status.details || {}
-    const changed = JSON.stringify(next) !== JSON.stringify(health.value)
-    health.value = next
-    if (changed && !loading.value) await fetchUpdates(true)
-  } catch (err) { console.warn(err) }
+let checking=false, disposed=false
+const active=()=>!disposed && props.fullWidth!==false && !document.hidden
+async function updateHealth(){
+  if(checking||!active())return
+  checking=true
+  try{
+    const resp=await fetch(store.apiBase+'/api/daily-updates/refresh-status')
+    if(!resp.ok)return
+    const s=await resp.json()
+    chrome.value=s.chrome||{}
+    nextCheck.value=s.next_check?new Date(s.next_check*1000).toLocaleTimeString():''
+    const current=s.details||{}
+    const changed=Object.keys(current).some(k=>current[k].last!==health.value[k]?.last)
+    health.value=current
+    const done=refreshPolling.value&&!s.running
+    if(s.running)activity.value='采集中 · '+(s.sources?.length||0)+' 个栏目'
+    else if(done||activity.value.startsWith('采集中')){
+      clearInterval(refreshTimer)
+      refreshPolling.value=false
+      activity.value=warnings.value?'已结束，部分来源异常':'采集完成'
+      if(done&&notice.value)ElMessage.info(activity.value)
+    }
+    if((changed||done)&&!loading.value)await fetchUpdates(done)
+  }catch(e){console.warn(e)}finally{checking=false}
 }
-
+async function configure(c:any){
+  useVirtual.value=c.virtual_list!==false
+  notice.value=!!c.completion_notice
+  if('serviceWorker' in navigator && typeof c.icon_cache_mb==='number'){
+    try{
+      await navigator.serviceWorker.register('/icons.js')
+      const sw=await navigator.serviceWorker.ready
+      sw.active?.postMessage({mb:c.icon_cache_mb})
+    }catch(e){console.warn(e)}
+  }
+}
+function settingsChanged(e:Event){void configure((e as CustomEvent).detail);void updateHealth()}
+function resume(){if(active()){void updateHealth();if(!loading.value)void fetchUpdates()}}
+watch(()=>props.fullWidth,resume)
 onMounted(async () => {
+  observer=new ResizeObserver(()=>{if(viewport.value?.clientWidth){width.value=viewport.value.clientWidth;height.value=viewport.value.clientHeight;trackScroll()}})
+  if(viewport.value)observer.observe(viewport.value)
+  document.addEventListener('visibilitychange',resume)
+  window.addEventListener('panel-settings',settingsChanged)
+  void fetch(store.apiBase+'/api/config').then(r=>r.json()).then(configure).catch(()=>{})
   await fetchUpdates()
+  if(disposed)return
   const intervalMs = (data.value.poll_interval || 300) * 1000
   resetPollTimer(intervalMs)
   await updateHealth()
-  healthTimer = window.setInterval(updateHealth, 10000)
+  if(disposed)return
+  healthTimer = window.setInterval(()=>{if(!refreshPolling.value)void updateHealth()}, 10000)
   document.addEventListener('click', hideMenu)
 })
 
 onUnmounted(() => {
+  disposed=true
+  observer?.disconnect()
+  archivedRequest?.abort()
+  clearTimeout(debounce)
+  document.removeEventListener('visibilitychange',resume)
+  window.removeEventListener('panel-settings',settingsChanged)
   window.clearInterval(refreshTimer)
   window.clearInterval(healthTimer)
   if (pollTimer) clearInterval(pollTimer)
@@ -525,4 +593,9 @@ nav button[aria-pressed=true]{background:var(--el-color-primary-light-9);color:v
  .filters .el-input{min-width:125px}
  .filters .el-select{width:150px}
 }
+ .viewport.virtual{max-height:clamp(330px,65vh,980px);overflow:auto;overflow-anchor:none;scrollbar-gutter:stable}
+.virtual .game{min-height:0;overflow:hidden;box-sizing:border-box;padding-block:10px}
+.virtual .name,.virtual .pkg,.virtual .source{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.virtual .version{overflow:hidden;max-height:88px}
+.filters .archive{display:inline-block;color:var(--accent)}
 </style>

@@ -263,6 +263,8 @@ def _build_fetch_result(
 # ── 公开 API ────────────────────────────────────────────────
 
 
+_pending={}
+
 async def _query(mode, package, expected_version, expected_version_code, force):
     from backend.core.cache import get_scraper_cache
 
@@ -304,9 +306,17 @@ async def _query(mode, package, expected_version, expected_version_code, force):
             error="无启用的数据源",
             compare_status=CompareStatus.ERROR,
         )
-    results = await _fetch_scrapers(package, scrapers)
-    from backend.core.storefront import supplement
-    await supplement(results,package)
+    async def collect():
+        values = await _fetch_scrapers(package, scrapers)
+        from backend.core.storefront import supplement
+        await supplement(values,package)
+        return values
+    identity=(package,key,bridge.priority.get())
+    if identity not in _pending:
+        task=asyncio.create_task(collect())
+        _pending[identity]=task
+        task.add_done_callback(lambda _: _pending.pop(identity,None))
+    results=await asyncio.shield(_pending[identity])
     result = _build_fetch_result(
         package, results, expected_version, expected_version_code
     )
@@ -367,11 +377,12 @@ async def query_batch(
     )
 
     settings = get_settings()
-    concurrency = getattr(settings, "batch_concurrency", 5)
+    concurrency = min(32,max(1,getattr(settings, "batch_concurrency", 5)))
     semaphore = asyncio.Semaphore(concurrency)
     from backend.core import bridge
     packages=list(dict.fromkeys(packages))
     total = len(packages)
+    completed=0
 
     async def _process_one(idx: int, pkg: str, ev: str | None, evc: str | None):
         if stop_event and stop_event.is_set():
@@ -380,11 +391,20 @@ async def query_batch(
             if stop_event and stop_event.is_set():
                 return None
             bridge.priority.set(1)
+            await bridge.pace_batch()
+            if stop_event and stop_event.is_set(): return None
             result = await query_fn(pkg, ev, evc)
             if progress_callback:
-                await progress_callback(idx + 1, total, result)
+                nonlocal completed
+                completed+=1
+                await progress_callback(completed, total, result)
             return result
 
-    tasks = [_process_one(i, pkg, ev, evc) for i, (pkg, ev, evc) in enumerate(packages)]
-    results = await asyncio.gather(*tasks)
+    jobs=iter(enumerate(packages))
+    results=[None]*total
+    async def worker():
+        for i,args in jobs:
+            if stop_event and stop_event.is_set(): break
+            results[i]=await _process_one(i,*args)
+    await asyncio.gather(*(worker() for _ in range(min(total,max(1,concurrency)))))
     return [r for r in results if r is not None]

@@ -363,7 +363,7 @@ async def panel(source, stats, full):
     errors = []
     for url in urls:
         try:
-            html = await shared_page(url, 2 if full else 3)
+            html = await shared_page(url, 3 if bridge.automatic.get() else 2)
             page = parse_rows(section(html, source), site)
             stats["raw"] = stats.get("raw", 0) + len(page)
             before = len(rows)
