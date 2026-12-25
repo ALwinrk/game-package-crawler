@@ -3,7 +3,7 @@ name: Windows v4.4.0
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/windows-v4.yml']
+    paths: ['.github/workflows/windows-v4.yml', 'backend/news.py', 'tests/test_news.py', 'frontend/src/components/NewsPanel.vue']
   workflow_dispatch:
 permissions:
   contents: read

@@ -50,7 +50,12 @@ def classify(title):
         )
         if len(parts) < 2:
             return
-        name = parts[0].split(" sees ")[0]
+        name = re.split(
+            r"\s+(?:sees|lets you|brings|invites you|takes you|offers|puts you)\s+",
+            parts[0],
+            maxsplit=1,
+            flags=re.I,
+        )[0].rstrip(", ")
     if not key(name) or len(name) > 100:
         return
     if re.search(

@@ -80,3 +80,20 @@ async def test_fallback(monkeypatch):
     monkeypatch.setattr(news, "render", render)
     result = await news.collect()
     assert len(result) == 5 and "TimeoutError" in result["GameKee"][3]
+
+
+@pytest.mark.parametrize(
+    "title,expected",
+    [
+        (
+            "ReStory lets you rebuild and revamp forgotten electronics, out now on mobile",
+            "ReStory",
+        ),
+        (
+            "Pocket Noob brings the viral sensation to mobile in this virtual pet sim, out now",
+            "Pocket Noob",
+        ),
+    ],
+)
+def test_descriptive_launch(title, expected):
+    assert news.classify(title) == (expected, "上线报道")
