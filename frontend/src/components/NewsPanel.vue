@@ -4,13 +4,22 @@
       <div><h2>手游资讯监控</h2>北京时间 09、11、13、15、17 点 · 各站首次成功读取只建立基线</div>
       <el-button type="primary" :loading="running || data.busy" @click="run">立即排查</el-button>
     </header>
-    <div class="sites">
-      <div v-for="s in data.sites" :key="s.site">
-        <strong>{{s.site}}</strong>
-        <p :class="{fail:s.error}">{{s.error || s.mode+' · '+s.total+' 条标题'}}</p>
-        {{s.stamp}}
-      </div>
-    </div>
+    <h3>采集范围与完整性</h3>
+    <el-table :data="data.sites" size="small" stripe empty-text="等待首次排查">
+      <el-table-column label="资讯来源" min-width="135">
+        <template #default="{row}"><b>{{row.site}}</b><br>{{row.mode}}</template>
+      </el-table-column>
+      <el-table-column label="覆盖情况" min-width="175">
+        <template #default="{row}">
+          <el-tag :type="row.error?'warning':'info'" size="small">{{row.error?(row.total?'部分读取':'读取失败'):(row.stop||'旧版记录')}}</el-tag>
+          <div v-if="row.error" class="fail">{{row.error}}</div>
+          <div v-if="row.soft">试运营 {{row.soft}} 条</div><div v-if="row.baseline">建立基线</div>
+        </template>
+      </el-table-column>
+      <el-table-column v-for="col in columns" :key="col[0]" :prop="col[0]" :label="col[1]" align="right" min-width="72"/>
+      <el-table-column prop="stamp" label="北京时间" width="140"/>
+    </el-table>
+    <p>列表按链接去重。增量包含新增和标题变更，详情为本轮请求数，待补为留到下轮的详情，命中为识别出状态的文章数。入库按游戏、平台、地区和状态去重，一篇报道可能对应多条记录。</p>
     <el-alert v-if="failure" type="warning" :title="failure" />
     <el-tabs v-model="mode">
       <el-tab-pane label="最近资讯" name="all"/>
@@ -32,6 +41,9 @@
             <a :href="row.url" target="_blank" rel="noopener noreferrer">{{row.title}}</a>
           </template>
         </el-table-column>
+        <el-table-column label="平台 / 地区" width="118">
+          <template #default="{row}">{{row.platform || '未知'}}<br>{{row.region || '未知'}}</template>
+        </el-table-column>
         <el-table-column prop="state" label="状态" width="108"/>
         <el-table-column prop="notice" label="提醒" width="150"/>
         <el-table-column prop="matched" label="本地预约"/>
@@ -45,6 +57,7 @@
 import {computed,ref,onUnmounted,watch} from 'vue'
 import {useAppStore} from '../stores/app'
 const store=useAppStore()
+const columns=[['pages','页 / 批'],['total','列表'],['mobile','手游'],['fresh','增量'],['details','详情'],['waiting','待补'],['hits','命中'],['inserted','入库']]
 const mode=ref('all'), running=ref(false), failure=ref('')
 const data=ref<any>({events:[],errors:[],sites:[]})
 const rows=computed(()=>data.value.events.filter((r:any)=>mode.value==='all'||r[mode.value]))
@@ -76,8 +89,7 @@ onUnmounted(()=>clearInterval(timer))
 </script>
 <style scoped>
 .news{padding:18px;overflow:auto;height:100%;font-size:13px}
-header,.sites{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
-.sites{margin:16px 0}
-.sites div{flex:1;min-width:135px;border:1px solid var(--el-border-color);border-radius:9px;padding:12px}
+header{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+h3{margin:18px 0 8px}
 p{margin:8px 0}.fail{color:var(--el-color-danger)}a{color:var(--el-color-primary)}
 </style>

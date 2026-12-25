@@ -6,13 +6,11 @@ import sys
 import threading
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urljoin, urlsplit
-import aiohttp
-from bs4 import BeautifulSoup
+import json
+
 from fastapi import APIRouter, Depends
 from loguru import logger
 from backend import hot, hot_api
-from backend.core.network import proxy_for, browser_proxy
-from backend.core.http_client import get_chromium_executable
 
 router = APIRouter(prefix="/api/news", dependencies=[Depends(hot_api.local)])
 SITES = {
@@ -37,13 +35,28 @@ def key(name):
     return re.sub(r"[\W_]+", "", hot.norm(name).casefold())
 
 
-def classify(title):
+def classify(title, summary=""):
+    title = re.sub(
+        r"^.+? in (.+?), now in soft launch",
+        r"\1 enters soft launch",
+        title,
+        flags=re.I,
+    )
+    title = re.sub(
+        r"^(.+?), now in soft launch", r"\1 enters soft launch", title, flags=re.I
+    )
+    title = re.sub(
+        r"^(.+?) is (?:a|an) .+? that.s (?:out now|now available)",
+        r"\1 is now available",
+        title,
+        flags=re.I,
+    )
     zh = re.search("《([^》]+)》", title)
     if zh:
         name = zh[1]
     else:
         parts = re.split(
-            r"\s+(?:is now|out now|is out|is available|will launch|launches|launching|has launched|announced|opens|starts|begins|enters|pre-registration|coming to|releases|arrives|lands|goes live|gets a release date)\b",
+            r"\s+(?:now available|is now|out now|sees|lets you|brings|invites you|takes you|offers|puts you|comes to|debuts|hits|is coming|is set to|is out|is available|will launch|launches|launching|has launched|announced|opens|starts|begins|enters|pre-registration|coming to|releases|arrives|lands|goes live|gets a release date)\b",
             title,
             1,
             flags=re.I,
@@ -59,166 +72,57 @@ def classify(title):
     if not key(name) or len(name) > 100:
         return
     if re.search(
-        r"召喚活動|登場|更新|聯動|联动|新角色|新服開放|新賽季|DLC|\bupdate\b|collab",
+        r"booster pack|pre-orders|new season|limited-time|聖誕|圣诞|周年|週年|活動|活动|召喚活動|登場|更新|聯動|联动|新角色|新服開放|新賽季|DLC|\bupdate\b|collab",
         title,
         re.I,
     ):
         return
-    if re.search(r"預約|预约|预注册|預先註冊|事前登錄|pre-?regist", title, re.I):
+    signal = title.replace("《" + name + "》", "")
+    if not re.search(
+        r"預約|预约|预注册|事前|註冊|首测|首測|测[试試]|測試|公測|公测|封測|封测|上[線线]|推出|开服|開服|定档|定檔|正式亮相|首曝|新游|新作|launch|available|out now|pre-?reg|beta|early access|arrives on|coming to",
+        signal,
+        re.I,
+    ):
+        signal += " " + summary[:420]
+    if re.search(
+        r"預約|预约|预注册|預先註冊|事前登錄|pre-?regist|預註冊|事前登[陆録]",
+        signal,
+        re.I,
+    ):
         state = "预约"
     elif re.search(
-        r"測試|封測|公測|公测|测试|beta|soft launch|early access", title, re.I
+        r"首测|首測|封测|CBT|OBT|试玩招募|測試|封測|公測|公测|测试|beta|soft launch|early access",
+        signal,
+        re.I,
     ):
         state = "测试"
     elif re.search(
-        r"預計|預定|预计|即將|即将|將於|will launch|launches (on|in|this|next|\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|coming to|release date",
-        title,
+        r"(?:預計|預定|预定|预计|即將|即将|將於|将于|20[2-9]\d年).{0,36}(?:上[線线]|推出|發行|发行|开服)|定[檔档]|will launch|launches (on|in|this|next|\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|coming to|release date",
+        signal,
         re.I,
     ):
         state = "即将上线"
     elif re.search(
-        r"今日上[線线]|已上[線线]|正式上[線线]|正式推出|今日推出|正式开服|正式開服|現已推出|now (available|out|live)|out now|has launched|launches today|goes live today",
-        title,
+        r"(?:於|在)(?:日本|韓國|韩国|台港澳|全球|海外).{0,6}推出|arrives on (?:ios|android)|available now|今日上[線线]|已上[線线]|正式上[線线]|正式推出|今日推出|正式开服|正式開服|現已推出|now (available|out|live)|out now|has launched|launches today|goes live today",
+        signal,
         re.I,
     ):
         state = "上线报道"
-    elif re.search(r"首次公開|正式公開|首度曝光|新作|首次公布|announced", title, re.I):
+    elif re.search(
+        r"首曝|新游|新遊|正式亮相|首次公開|正式公開|首度曝光|新作|首次公布|announced",
+        signal,
+        re.I,
+    ):
         state = "首次公开"
     else:
         return
     return name, state
 
 
-SELECTORS = [
-    "a:has(h2)",
-    "a.news-item",
-    'a[href*="/news/detail/"]',
-    'h1 a[href*="detail.php"]',
-    'a[href*="gematsu.com/20"]',
-]
-
-
-def parse(site, html):
-    soup = BeautifulSoup(html, "lxml")
-    host = SITES[site]
-    seen = set()
-    result = []
-    for a in soup.select(SELECTORS[list(SITES).index(site)]):
-        url = urljoin("https://" + host + "/", a.get("href", ""))
-        if urlsplit(url).hostname != host or not url.startswith("https://"):
-            continue
-        tag = a.select_one("h2,h3,.title") or a
-        title = (
-            " ".join(tag.stripped_strings)
-            if site != "GameKee"
-            else next(a.stripped_strings, "")
-        )
-        if len(title) < 6 or url in seen:
-            continue
-        seen.add(url)
-        if site == "巴哈姆特 GNN" and not a.parent.select_one(".platform-mobile"):
-            continue
-        if site in ("Gematsu", "游戏基地") and not re.search(
-            "Android|iOS|mobile|手機|手遊|雙平台",
-            title + " " + a.parent.get_text(" ", strip=True)[:110],
-            re.I,
-        ):
-            continue
-        event = classify(title)
-        if event:
-            result.append((*event, title[:300], url))
-    return len(seen), result
-
-
-async def direct(client, site):
-    url = "https://" + SITES[site] + "/"
-    async with client.get(url, proxy=proxy_for(url)) as r:
-        r.raise_for_status()
-        data = bytearray()
-        async for chunk in r.content.iter_chunked(65536):
-            data.extend(chunk)
-            if len(data) > 3000000:
-                raise ValueError("页面过大")
-        return await asyncio.to_thread(parse, site, data.decode("utf8", "replace"))
-
-
-def render(sites):
-    from playwright.sync_api import sync_playwright
-
-    results = {}
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(
-            executable_path=get_chromium_executable(), headless=True, timeout=20000
-        )
-        try:
-            for site in sites:
-                url = "https://" + SITES[site] + "/"
-                page = browser.new_page(
-                    proxy=browser_proxy(url), service_workers="block"
-                )
-                try:
-                    page.route(
-                        "**/*",
-                        lambda route: (
-                            route.abort()
-                            if route.request.resource_type in ("image", "media", "font")
-                            else route.continue_()
-                        ),
-                    )
-                    page.goto(url, wait_until="commit", timeout=20000)
-                    page.locator(SELECTORS[list(SITES).index(site)]).nth(2).wait_for(
-                        state="attached", timeout=30000
-                    )
-                    results[site] = parse(site, page.content())
-                except Exception as exc:
-                    results[site] = type(exc).__name__
-                finally:
-                    page.close()
-        finally:
-            browser.close()
-    return results
-
-
 async def collect():
-    report = {}
-    retry = {}
-    async with aiohttp.ClientSession(
-        connector=aiohttp.TCPConnector(limit=3), timeout=aiohttp.ClientTimeout(total=15)
-    ) as client:
+    from backend.news_feed import scan
 
-        async def one(site):
-            try:
-                count, events = await direct(client, site)
-                if count >= 3:
-                    report[site] = ("HTTP", count, events, "")
-                else:
-                    retry[site] = f"列表仅 {count} 条"
-            except aiohttp.ClientResponseError as exc:
-                if exc.status in (401, 403, 429):
-                    report[site] = ("HTTP", 0, [], f"访问受限 {exc.status}")
-                else:
-                    retry[site] = f"HTTP {exc.status}"
-            except Exception as exc:
-                retry[site] = type(exc).__name__
-
-        await asyncio.gather(*(one(s) for s in SITES))
-    if retry:
-        try:
-            rendered = await asyncio.to_thread(render, retry)
-        except Exception as exc:
-            rendered = dict.fromkeys(retry, type(exc).__name__)
-        for site, reason in retry.items():
-            item = rendered[site]
-            if isinstance(item, tuple) and item[0] >= 3:
-                report[site] = ("Playwright", *item, "")
-            else:
-                report[site] = (
-                    "Playwright",
-                    0,
-                    [],
-                    reason + " / " + (item if isinstance(item, str) else "列表不完整"),
-                )
-    return report
+    return await scan()
 
 
 def init():
@@ -227,6 +131,12 @@ def init():
   CREATE TABLE IF NOT EXISTS news_runs(id INTEGER PRIMARY KEY,stamp TEXT,site TEXT,mode TEXT,total INTEGER,error TEXT,slot TEXT);
   CREATE INDEX IF NOT EXISTS news_slot ON news_runs(slot);
   CREATE TABLE IF NOT EXISTS news_events(id INTEGER PRIMARY KEY,k TEXT,name TEXT,state TEXT,stamp TEXT,title TEXT,site TEXT,url TEXT,matched TEXT,pkg TEXT,notice TEXT,UNIQUE(k,state));
+  CREATE TABLE IF NOT EXISTS news_pending(url TEXT PRIMARY KEY,article TEXT,tries INTEGER,quiet INTEGER);
+  CREATE TABLE IF NOT EXISTS news_cache(url TEXT PRIMARY KEY, fingerprint TEXT, checked TEXT);
+  CREATE INDEX IF NOT EXISTS news_age ON news_cache(checked);
+  CREATE TABLE IF NOT EXISTS news_scope(event INTEGER PRIMARY KEY, platform TEXT, region TEXT, game TEXT);
+  CREATE INDEX IF NOT EXISTS news_game ON news_scope(game);
+  CREATE TABLE IF NOT EXISTS news_stats(run INTEGER PRIMARY KEY, summary TEXT);
   CREATE TABLE IF NOT EXISTS news_sources(event INTEGER,site TEXT,url TEXT,PRIMARY KEY(event,site));
   """)
 
@@ -236,17 +146,24 @@ def save(report, when, period):
     alerts = []
     with hot.db() as c:
         known = {
-            r[0]
-            for r in c.execute("SELECT DISTINCT site FROM news_runs WHERE error=''")
+            r[0] for r in c.execute("SELECT DISTINCT site FROM news_runs WHERE total>0")
         }
         reserved = None
         for site, (mode, total, rows, error) in report.items():
-            c.execute(
+            run_id = c.execute(
                 "INSERT INTO news_runs VALUES(NULL,?,?,?,?,?,?)",
                 (stamp, site, mode, total, error, period),
             )
-            for name, state, title, url in rows:
-                k = key(name)
+            stats = getattr(report, "stats", {}).get(site, {})
+            stats["inserted"] = 0
+            for name, state, title, url, *scope in rows:
+                platform, region = scope or ("未知", "未知")
+                game = key(name)
+                k = (
+                    game
+                    if (platform, region) == ("未知", "未知")
+                    else "|".join([game, platform, region])
+                )
                 previous = {
                     r[0]
                     for r in c.execute("SELECT state FROM news_events WHERE k=?", (k,))
@@ -264,15 +181,28 @@ def save(report, when, period):
                             "SELECT k,name,pkg FROM games WHERE res=1 AND paused=0"
                         )
                     }
-                match = reserved.get(k)
+                match = reserved.get(game)
+                reserved_before = c.execute(
+                    "SELECT 1 FROM news_events WHERE k=? AND state='预约' UNION ALL SELECT 1 FROM news_scope s JOIN news_events e ON e.id=s.event WHERE s.game=? AND e.state='预约' AND (s.region IN (?, '全球','未知') OR ?='未知') AND (s.platform IN (?, '未知') OR ?='未知') LIMIT 1",
+                    (game, game, region, region, platform, platform),
+                ).fetchone()
                 notice = ""
-                if site in known:
-                    if state == "上线报道" and (match or "预约" in previous):
+                if (
+                    site in known
+                    and not stats.get("baseline")
+                    and url not in getattr(report, "quiet", set())
+                ):
+                    if state == "上线报道" and (match or reserved_before):
                         notice = "预约转上线报道"
                     elif not previous and not match:
                         notice = "发现新游"
                 if notice:
-                    alerts.append(notice + " · " + name)
+                    alerts.append(
+                        notice
+                        + " · "
+                        + name
+                        + (" · " + platform + " / " + region if scope else "")
+                    )
                 row = c.execute(
                     "INSERT INTO news_events VALUES(NULL,?,?,?,?,?,?,?,?,?,?)",
                     (
@@ -291,9 +221,35 @@ def save(report, when, period):
                 c.execute(
                     "INSERT INTO news_sources VALUES(?,?,?)", (row.lastrowid, site, url)
                 )
+                stats["inserted"] += 1
+                c.execute(
+                    "INSERT INTO news_scope VALUES(?,?,?,?)",
+                    (row.lastrowid, platform, region, game),
+                )
+            c.execute(
+                "INSERT INTO news_stats VALUES(?,?)",
+                (run_id.lastrowid, json.dumps(stats)),
+            )
+        c.executemany(
+            "DELETE FROM news_pending WHERE url=?",
+            [(u,) for u in getattr(report, "resolved", set())],
+        )
+        c.executemany(
+            "INSERT OR REPLACE INTO news_pending VALUES(?,?,?,?)",
+            getattr(report, "pending", []),
+        )
+        c.executemany(
+            "INSERT OR REPLACE INTO news_cache VALUES(?,?,?)",
+            [(url, fp, stamp) for url, fp in getattr(report, "cache", {}).items()],
+        )
+        c.execute(
+            "DELETE FROM news_cache WHERE checked<?",
+            ((when - timedelta(days=45)).strftime("%Y-%m-%d"),),
+        )
         c.execute(
             "DELETE FROM news_runs WHERE id <= (SELECT max(id)-2500 FROM news_runs)"
         )
+        c.execute("DELETE FROM news_stats WHERE run < (SELECT min(id) FROM news_runs)")
     return alerts
 
 
@@ -364,11 +320,14 @@ def listing():
         return dict(
             busy=busy,
             events=rows(
-                """SELECT e.*, (SELECT group_concat(site,'、') FROM news_sources WHERE event=e.id) AS sources FROM news_events e ORDER BY id DESC LIMIT 200"""
+                """SELECT e.*, s.platform,s.region, (SELECT group_concat(site,'、') FROM news_sources WHERE event=e.id) AS sources FROM news_events e LEFT JOIN news_scope s ON s.event=e.id ORDER BY id DESC LIMIT 200"""
             ),
-            sites=rows(
-                "SELECT * FROM news_runs WHERE id IN (SELECT max(id) FROM news_runs GROUP BY site)"
-            ),
+            sites=[
+                {**r, **json.loads(r["summary"] or "{}")}
+                for r in rows(
+                    "SELECT * FROM news_runs LEFT JOIN news_stats ON run=id WHERE id IN (SELECT max(id) FROM news_runs GROUP BY site)"
+                )
+            ],
             errors=rows(
                 "SELECT * FROM news_runs WHERE error!='' ORDER BY id DESC LIMIT 50"
             ),

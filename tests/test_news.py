@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime
 import pytest
-from backend import news, hot
+from backend import news, hot, news_feed as feed
 
 
 @pytest.fixture
@@ -27,10 +27,10 @@ def test_headlines():
         "上线报道",
     )
     assert (
-        news.parse(
+        feed.extract(
             "GameKee", '<a class="news-item" href="/12.html">《闪电指令》开放预约</a>'
-        )[1][0][0]
-        == "闪电指令"
+        )[0].title
+        == "《闪电指令》开放预约"
     )
 
 
@@ -68,18 +68,43 @@ async def test_concurrent(db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fallback(monkeypatch):
-    async def direct(client, site):
-        return (0 if site == "GameKee" else 10, [])
+async def test_fallback(db, monkeypatch):
+    async def get(client, url):
+        if "gamekee" in url:
+            return ""
+        if "soft-launch-mobile-games" in url:
+            return ""
+        return "".join(
+            f'<a class="item" href="/{i}.html">普通游戏新闻标题{i}</a>'
+            for i in range(12)
+        )
 
-    def render(sites):
-        assert list(sites) == ["GameKee"]
-        return {"GameKee": "TimeoutError"}
+    def read(self, site, *args):
+        assert site == feed.GK
+        raise TimeoutError
 
-    monkeypatch.setattr(news, "direct", direct)
-    monkeypatch.setattr(news, "render", render)
+    monkeypatch.setattr(feed, "get", get)
+    monkeypatch.setattr(feed.Renderer, "read", read)
+    monkeypatch.setattr(
+        feed,
+        "extract",
+        lambda site, html, *args: (
+            [
+                feed.Article(
+                    "https://" + news.SITES[site] + "/" + str(i),
+                    "普通游戏新闻标题",
+                    "",
+                    True,
+                )
+                for i in range(100)
+            ]
+            if html
+            else []
+        ),
+    )
     result = await news.collect()
     assert len(result) == 5 and "TimeoutError" in result["GameKee"][3]
+    assert result[feed.GNN][1] == 100
 
 
 @pytest.mark.parametrize(
@@ -97,3 +122,111 @@ async def test_fallback(monkeypatch):
 )
 def test_descriptive_launch(title, expected):
     assert news.classify(title) == (expected, "上线报道")
+
+
+@pytest.mark.parametrize(
+    "title,state",
+    [
+        ("《米利亚沙地》实机首曝！首测火热开启中", "测试"),
+        ("全新二次元新游《阿索拉》公开设定", "首次公开"),
+        ("《星》於日本推出", "上线报道"),
+        ("《星》預定2027年1月正式上線", "即将上线"),
+        ("Gigabash Mobile lets you fight as it arrives on iOS", "上线报道"),
+        ("ReStory now available for iOS, Android", "上线报道"),
+        ("《星》今日上線，雙平台同步開放", "上线报道"),
+    ],
+)
+def test_status(title, state):
+    assert news.classify(title)[1] == state
+
+
+def test_body():
+    text = feed.body_text("<article><p>本作已正式公開 CBT 封測招募網站。</p></article>")
+    assert news.classify("《天下布喵》團隊專訪", text) == ("天下布喵", "测试")
+    assert feed.scopes("《星》日本双平台", "") == [("Android", "日本"), ("iOS", "日本")]
+
+
+def test_scoped(db):
+    now = datetime.now()
+
+    def save(site, events):
+        return news.save({site: ("HTTP", 20, events, "")}, now, "")
+
+    save(feed.GK, [])
+    save(feed.GM, [])
+    row = ("星", "预约", "title", "url", "Android", "日本")
+    assert len(save(feed.GK, [row])) == 1
+    assert not save(feed.GM, [row])
+    launch = ("星", "上线报道", "title", "url", "Android", "日本")
+    assert "预约转上线" in save(feed.GM, [launch])[0]
+    assert (
+        len(save(feed.GK, [launch[:-1] + ("韩国",), launch[:-2] + ("iOS", "日本")]))
+        == 2
+    )
+    assert len(news.listing()["events"]) == 4
+    news.init()
+    assert not save(feed.GK, [launch])
+
+
+def test_cached_tail():
+    rows = [feed.Article(str(i), "abcdef", "", "") for i in range(9)]
+    hist = {r.url: r.fp for r in rows}
+    assert feed.settled(rows, hist)
+    rows[-1].title = "changed"
+    assert not feed.settled(rows, hist)
+
+
+@pytest.mark.asyncio
+async def test_incremental_two_rounds(db, monkeypatch):
+    calls = []
+
+    async def fake(client, url):
+        calls.append(url)
+        if url == feed.SOFT:
+            return '<div class="body-copy"><h3>Soft Test</h3><ul><li>Platform: iOS</li></ul></div>'
+        if url.endswith("/article"):
+            return "<article><p>開發團隊首次公開手機遊戲，今日正式開放全球 CBT 封測招募，歡迎參加。</p></article>"
+        return "first"
+
+    def extract(site, html, *args):
+        prefix = "https://" + news.SITES[site]
+        return [feed.Article(prefix + "/article", "《星空》團隊專訪", "", True)] + [
+            feed.Article(f"{prefix}/{i}", "普通资讯标题", "", True) for i in range(99)
+        ]
+
+    monkeypatch.setattr(feed, "extract", extract)
+    monkeypatch.setattr(feed, "get", fake)
+    report = await feed.scan()
+    assert not news.save(report, datetime.now(), "")
+    assert sum(u.endswith("/article") for u in calls) == 5
+    assert any(
+        r["name"] == "星空" and r["state"] == "测试" for r in news.listing()["events"]
+    )
+    calls.clear()
+    again = await feed.scan()
+    assert all(not s["fresh"] and not s["details"] for s in again.stats.values())
+    assert not news.save(again, datetime.now(), "")
+    assert not any(u.endswith("/article") for u in calls)
+
+
+def test_sections():
+    assert (
+        feed.extract(
+            feed.GK,
+            '<a class="item" href="/1.html"><div class="title">《星空》正式亮相</div>昨天</a>',
+        )[0].title
+        == "《星空》正式亮相"
+    )
+    assert not feed.extract(
+        feed.GK,
+        '<a class="item" href="https://other.invalid/1.html">《星空》正式亮相</a>',
+    )
+    assert (
+        len(
+            feed.extract(
+                feed.GNN,
+                '<div class="GN-lbox2F"><div class="platform-mobile"></div><a href="/detail.php?sn=123">《星空》正式推出</a></div>',
+            )
+        )
+        == 1
+    )
