@@ -7,7 +7,7 @@
     <div v-if="!backendReady" class="loading-screen">
       <div class="loading-content">
         <span class="loading-logo">🚀</span>
-        <h2>游戏包名爬虫系统 v4.3.0</h2>
+        <h2>游戏包名爬虫系统 v4.4.0</h2>
         <p class="loading-text">正在唤醒后端服务，请稍候...</p>
         <el-progress :percentage="loadingDots" :indeterminate="true" :stroke-width="4" color="var(--color-primary)" class="loading-bar" />
         <p class="loading-sub">首次启动需初始化浏览器引擎 (约 3-5 秒)</p>
@@ -19,7 +19,7 @@
       <el-header class="app-header glass-header">
         <div class="header-left">
           <span class="header-logo">🎮</span>
-          <h1 class="header-title">游戏包名爬虫系统 <span class="version-tag">v4.3.0</span></h1>
+          <h1 class="header-title">游戏包名爬虫系统 <span class="version-tag">v4.4.0</span></h1>
         </div>
         <div class="header-right">
           <el-tooltip :content="store.darkMode ? '切换浅色模式' : '切换深色模式'" placement="bottom">
@@ -73,6 +73,7 @@
             <template #label><span class="tab-label">热游更新 <b v-if="pendingHot" style="color:#e45140">{{pendingHot}}</b></span></template>
             <HotPanel @count="pendingHot=$event" />
           </el-tab-pane>
+          <el-tab-pane label="手游资讯" name="news" lazy><NewsPanel /></el-tab-pane>
           <el-tab-pane name="batch">
             <template #label>
               <span class="tab-label">📦 批量处理</span>
@@ -120,6 +121,7 @@ import { useAppStore } from './stores/app'
 import PackageInput from './components/PackageInput.vue'
 import DailyUpdates from './components/DailyUpdates.vue'
 import HotPanel from './components/HotPanel.vue'
+import NewsPanel from "./components/NewsPanel.vue"
 const pendingHot = ref(0)
 import ResultTable from './components/ResultTable.vue'
 import BatchPanel from './components/BatchPanel.vue'
