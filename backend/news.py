@@ -134,6 +134,7 @@ def init():
   CREATE TABLE IF NOT EXISTS news_pending(url TEXT PRIMARY KEY,article TEXT,tries INTEGER,quiet INTEGER);
   CREATE TABLE IF NOT EXISTS news_cache(url TEXT PRIMARY KEY, fingerprint TEXT, checked TEXT);
   CREATE INDEX IF NOT EXISTS news_age ON news_cache(checked);
+  CREATE TABLE IF NOT EXISTS news_dest(k TEXT PRIMARY KEY,play TEXT,official TEXT);
   CREATE TABLE IF NOT EXISTS news_scope(event INTEGER PRIMARY KEY, platform TEXT, region TEXT, game TEXT);
   CREATE INDEX IF NOT EXISTS news_game ON news_scope(game);
   CREATE TABLE IF NOT EXISTS news_stats(run INTEGER PRIMARY KEY, summary TEXT);
@@ -153,7 +154,7 @@ def grouped(c):
     from backend.news_feed import scopes
     lookup=packages(c)
     games={}
-    for r in c.execute("""SELECT e.*,s.platform,s.region FROM news_events e
+    for r in c.execute("""SELECT e.*,s.platform,s.region,d.play,d.official FROM news_events e LEFT JOIN news_dest d ON d.k=e.k
         LEFT JOIN news_scope s ON s.event=e.id ORDER BY e.id DESC"""):
         name=key(r["name"])
         pkg=(r["pkg"] or lookup.get(name,"")).strip().lower()
@@ -170,12 +171,27 @@ def grouped(c):
         item=games[identity]
         item["platforms"].update(platforms)
         if r["region"] and r["region"]!="未知":item["regions"][r["region"]]=1
-        for field in ("notice","matched"):
+        for field in ("notice","matched","play","official"):
             item[field]=item[field] or r[field]
         for site,url in c.execute("SELECT site,url FROM news_sources WHERE event=?",(r["id"],)):
             item["sites"][site]=1
             item["links"][url]=site
+    pkgs=[g["pkg"] for g in games.values() if g["pkg"]]
+    icons={}
+    if pkgs:
+        marks=",".join("?" for _ in pkgs)
+        for pkg,url in c.execute(f"SELECT lower(trim(pkg)),icon FROM games WHERE lower(trim(pkg)) IN ({marks}) AND icon LIKE 'https://%' ORDER BY checked DESC",pkgs):
+            icons.setdefault(pkg,url)
+        if len(icons)<len(pkgs):
+            from backend.db.database import get_connection
+            db=get_connection()
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='daily_updates'").fetchone():
+                for pkg,url in db.execute(f"SELECT lower(package_name),icon_url FROM daily_updates WHERE lower(package_name) IN ({marks}) AND icon_url LIKE 'https://%' ORDER BY fetched_at DESC",pkgs):
+                    icons.setdefault(pkg,url)
     for item in games.values():
+        pkg=item["pkg"]
+        item["icon"]=icons.get(pkg,"")
+        item["lookup"]="https://play.google.com/store/apps/details?id="+pkg if hot.PKG.fullmatch(pkg) and "Android" in item["platforms"] and not item["play"] else ""
         platforms=item.pop("platforms")
         item["platform"]="、".join(label for p,label in (("Android","安卓"),("PC","PC")) if p in platforms)
         item["region"]="、".join(item.pop("regions")) or "未知"
@@ -218,6 +234,10 @@ def save(report, when, period):
                 k = (
                     "|".join([identity if pkg else game, platform, region])
                 )
+                if url in getattr(report,"destinations",{}):
+                    play,official=report.destinations[url]
+                    c.execute("""INSERT INTO news_dest VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET
+                        play=coalesce(nullif(excluded.play,''),play),official=coalesce(nullif(excluded.official,''),official)""",(k,play,official))
                 previous = {
                     r[0]
                     for r in c.execute("SELECT state FROM news_events WHERE k=?", (k,))

@@ -256,3 +256,17 @@ def test_hot_icons_and_package(db,monkeypatch):
     assert result["total"]==1 and result["items"][0]["icon"].endswith("/icon")
     hot_api.action(result["items"][0]["id"],{"op":"pause"})
     with hot.db() as c:assert c.execute("SELECT SUM(paused) FROM games").fetchone()[0]==2
+
+def test_news_destinations(db):
+    html='<article><a href="https://play.google.com/store/apps/details?id=org.test.a">Android</a><a href="https://studio.example/game">游戏官网</a><a href="javascript:void(0)">官网</a></article>'
+    _,pkg,play,official=feed.detail_data(html)
+    assert official=="https://studio.example/game" and play.endswith("id=org.test.a")
+    with hot.db() as c:
+        c.execute("INSERT INTO games(name,k,pkg,icon) VALUES('Demo','demo',?,'https://example.org/icon')",(pkg,))
+    report=feed.Report()
+    report[feed.GK]=("HTTP",1,[("Demo","预约","title","url","Android","日本",pkg)],"")
+    report.destinations["url"]=(play,official)
+    news.save(report,datetime.now(),"")
+    item=news.listing()["events"][0]
+    assert item["icon"].endswith("/icon") and item["play"]==play and item["official"]==official
+    assert not item["lookup"]

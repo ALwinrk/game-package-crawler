@@ -146,7 +146,20 @@ def detail_data(html):
     soup=BeautifulSoup(html,"lxml")
     root=soup.select_one("article,.entry-content,.article-content,.news-content,main") or soup
     packages={hot.package(a["href"]) for a in root.select("a[href]")} - {""}
-    return body_text(html),next(iter(packages)) if len(packages)==1 else ""
+    pkg=next(iter(packages)) if len(packages)==1 else ""
+    play=official=""
+    for a in root.select("a[href]"):
+        href=a["href"].strip()
+        try:
+            u=urlsplit(href)
+            if u.scheme!="https" or not u.hostname or u.username or len(href)>1500:continue
+            if u.hostname=="play.google.com" and u.path=="/store/apps/details" and pkg and hot.package(href)==pkg:
+                play="https://play.google.com/store/apps/details?id="+pkg
+            label=" ".join([a.get_text(" ",strip=True),a.get("title",""),a.get("aria-label","")])
+            if len(packages)<=1 and re.search(r"官方網站|官方网站|官方站点|官網|官网|公式サイト|official (?:web)?site",label,re.I) and u.hostname not in SITES.values() and not hot.package(href):
+                official=official or href
+        except ValueError:continue
+    return body_text(html),pkg,play,official
 
 
 def body_text(html):
@@ -255,6 +268,7 @@ class Report(dict):
         super().__init__()
         self.stats = {}
         self.cache = {}
+        self.destinations = {}
         self.pending = []
         self.resolved = set()
         self.quiet = set()
@@ -446,7 +460,8 @@ async def scan():
                         for a, tries, quiet in pending.values()
                     )
                     for a in new + [article for article in batch if article not in new]:
-                        body,pkg = bodies.get(a.url) or ("","")
+                        body,pkg,play,official = bodies.get(a.url) or ("","","","")
+                        if play or official:report.destinations[a.url]=(play,official)
                         if (
                             a.url in pending
                             and a.url not in bodies

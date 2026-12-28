@@ -37,8 +37,18 @@
       <el-table :data="rows" max-height="440" empty-text="暂无匹配资讯">
         <el-table-column prop="stamp" label="发现时间" width="150"/>
         <el-table-column label="游戏 / 原文" min-width="260">
-          <template #default="{row}"><b>{{row.name}}　{{row.platform}}</b><br>
-            <a :href="row.url" target="_blank" rel="noopener noreferrer">{{row.title}}</a>
+          <template #default="{row}"><div class="game">
+            <el-avatar :key="row.icon || row.id" shape="square" :size="48" :src="row.icon||undefined">{{row.name.slice(0,1)}}</el-avatar>
+            <div><b>{{row.name}}　{{row.platform}}</b><br>
+            <a :href="row.url" target="_blank" rel="noopener noreferrer">{{row.title}}</a></div></div>
+          </template>
+        </el-table-column>
+        <el-table-column label="商店 / 官网" width="135">
+          <template #default="{row}">
+            <div v-if="row.play"><a :href="row.play" target="_blank" rel="noopener noreferrer">Google Play ↗</a></div>
+            <div v-if="row.official"><a :href="row.official" target="_blank" rel="noopener noreferrer">游戏官网 ↗</a></div>
+            <div v-if="row.lookup"><a :href="row.lookup" target="_blank" rel="noopener noreferrer" title="按安卓包名生成，未验证是否上架">按包名查 Play ↗</a></div>
+            <span v-if="!row.play&&!row.official&&!row.lookup">—</span>
           </template>
         </el-table-column>
         <el-table-column label="地区" width="118">
@@ -88,6 +98,7 @@ watch(()=>store.activeTab,t=>{
 onUnmounted(()=>clearInterval(timer))
 </script>
 <style scoped>
+.game{display:flex;gap:10px;align-items:center}.game .el-avatar{flex:none;background:#147771}.game div{min-width:0}
 .news{padding:18px;overflow:auto;height:100%;font-size:13px}
 header{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 h3{margin:18px 0 8px}
