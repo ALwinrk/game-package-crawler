@@ -233,7 +233,16 @@ async def sync_loop():
         from loguru import logger
 
         logger.warning("初始名单无法读取，继续正常同步")
+    from backend.config import get_settings
+    from backend.cron.fixed import ZONE,TIMES,claim
+    from datetime import datetime
     while True:
+        now=datetime.now(ZONE)
+        scheduled=now.strftime('%H:%M')==TIMES[0] and await asyncio.to_thread(claim,'sheet',now)
+        if not wake.is_set() and not (scheduled and get_settings().hot_auto):
+            try:await asyncio.wait_for(wake.wait(),15)
+            except asyncio.TimeoutError:pass
+            continue
         full = wake.is_set()
         wake.clear()
         status.update(busy=True, total=0, completed=0, failed=[], message="正在读取")
@@ -263,7 +272,3 @@ async def sync_loop():
             )
         finally:
             status.update(busy=False)
-        try:
-            await asyncio.wait_for(wake.wait(), 1800)
-        except asyncio.TimeoutError:
-            pass

@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     cooldown_minutes: int = 30
     icon_cache_mb: int = 500
     auto_collect: bool = True
+    hot_auto: bool = True
     virtual_list: bool = True
     completion_notice: bool = False
     notice_enabled: bool = False
@@ -112,7 +113,7 @@ class Settings(BaseSettings):
         "apkcombo_display_limit", "apkcombo_trending_display_limit",
         "apkvision_display_limit", "apkvision_new_display_limit",
         "proxy",
-        "notice_enabled", "notice_text", "auto_collect","virtual_list","completion_notice",
+        "notice_enabled", "notice_text", "auto_collect","hot_auto","virtual_list","completion_notice",
     }
 
     # 数值型配置键 (需要类型校验和范围校验)

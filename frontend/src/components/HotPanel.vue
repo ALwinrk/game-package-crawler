@@ -9,6 +9,7 @@
       <el-button @click="settings=true">只读同步设置</el-button>
       <el-button type="primary" :loading="meta.sync?.busy" @click="sync('')">重扫近 30 天</el-button>
     </header>
+    <FixedSchedule group="hot" />
     <el-alert v-if="meta.sync?.failed?.length" type="warning" :closable="false"
       :title="'读取失败 '+meta.sync.failed.length+' 张 · '+meta.sync.failed.slice(0,6).join('、')" />
     <div class="bar">
@@ -68,6 +69,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import FixedSchedule from "./FixedSchedule.vue"
 import {ref,onMounted,onUnmounted,watch} from 'vue'
 import {ElMessage,ElMessageBox,ElNotification} from 'element-plus'
 import {useAppStore} from '../stores/app'

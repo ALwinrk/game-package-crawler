@@ -103,6 +103,11 @@ async def test_preserve_and_recover(tempdb, monkeypatch):
     assert len(t._load_existing_packages("apkcombo")) == 2
     monkeypatch.setattr(t, "_fetch_page", valid)
     await t.update_once(True, ["apkcombo"])
+    assert await t.is_circuit_open("apkcombo")
+    assert await t.is_circuit_open("apkcombo_new")
+    with db.get_connection() as c:
+        c.execute("UPDATE daily_updates_circuit_breaker SET open_until='2000-01-01T00:00:00'")
+    await t.update_once(True, ["apkcombo"])
     assert not await t.is_circuit_open("apkcombo")
     assert t.STATUS["apkcombo"]["new"] == 0
 

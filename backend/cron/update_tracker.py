@@ -286,7 +286,7 @@ async def fetch_listing(url):
     try:
         return await _fetch_page(url)
     except TimeoutError:
-        if get_settings().retry_times < 1:
+        if bridge.automatic.get() or get_settings().retry_times < 1:
             raise
         logger.warning("列表超时，等待后重试一次 {}", url)
         await asyncio.sleep(max(1, get_settings().retry_delay))
@@ -423,6 +423,7 @@ async def collect(source, stats, full_refresh=False):
                 or source == "apkcombo_trending"
             ):
                 break
+        if bridge.automatic.get(): break
         if site in ("pure", "combo"):
             await asyncio.sleep(1.25)
     if source.startswith("apkvision") and (not successes or any(not r["version_name"] for r in rows.values())):
@@ -458,6 +459,7 @@ async def collect(source, stats, full_refresh=False):
             or (site != "combo" and not r["updated_at"])
         ):
             targets.append(r)
+    if bridge.automatic.get() or errors: targets.clear()
     results = await asyncio.gather(
         *(enrich(r, site) for r in targets), return_exceptions=True
     )
@@ -720,7 +722,7 @@ async def record_failure(source, weight: int = 1):
             if row:
                 # 连续失败 3 次 → 熔断打开
                 if row[0] >= 3:
-                    open_until = (datetime.now() + timedelta(minutes=30)).isoformat()
+                    open_until = (datetime.now() + timedelta(minutes=max(30,get_settings().cooldown_minutes))).isoformat()
                     conn.execute(
                         "UPDATE daily_updates_circuit_breaker SET is_open=1, open_until=? WHERE source=?",
                         (open_until, source),
@@ -778,10 +780,10 @@ async def fetch_source_with_circuit_breaker(source, full_refresh=False):
             if source.startswith(("apkpure","apkcombo")) and not bridge.session and (bridge.paired.exists() or source in ("apkpure_intl","apkcombo_new")):
                 stats.update(state="等待扩展",warning="打开 Chrome 并完成配对")
                 return
-            if not full_refresh and not (bridge.session and source.startswith(("apkpure","apkcombo"))) and await is_circuit_open(source):
+            if await is_circuit_open(source):
                 stats.update(
                     state="暂停重试",
-                    warning="连续失败，30 分钟后自动重试，可手动全量刷新",
+                    warning="冷却中，结束后等待下一个排查时段",
                 )
                 return
             items = await collect(source, stats, full_refresh)
@@ -793,7 +795,12 @@ async def fetch_source_with_circuit_breaker(source, full_refresh=False):
                 else:
                     await save_incremental(source, items)
             logger.info("{} {} 原始 {} 合并 {} 新增 {}",source,stats.get("method"),stats.get("raw",len(items)),len(items),fresh)
-            await record_success(source)
+            if re.search("403|429|验证|受限|拒绝",stats.get("warning") or ""):
+                for peer in SOURCES:
+                    if peer.split("_")[0]==source.split("_")[0]:
+                        await record_failure(peer,weight=3)
+            else:
+                await record_success(source)
             stats.update(
                 state=(
                     "部分成功"
@@ -806,48 +813,55 @@ async def fetch_source_with_circuit_breaker(source, full_refresh=False):
         except Exception as e:
             stats.update(state="失败", warning=str(e)[:160])
             logger.error("采集失败 {} {}", source, e)
-            await record_failure(source)
+            if isinstance(e,PermissionError) or re.search("403|429|验证|受限|拒绝",str(e)):
+                for peer in SOURCES:
+                    if peer.split("_")[0]==source.split("_")[0]:
+                        await record_failure(peer,weight=3)
+            else:await record_failure(source)
         finally:
             set_last_modified(datetime.now(timezone.utc))
 
 
 async def update_once(full_refresh=False, sources=None):
     targets = dict.fromkeys(s for s in (sources or SOURCES) if s in SOURCES)
-    await asyncio.gather(
-        *(fetch_source_with_circuit_breaker(s, full_refresh) for s in targets)
-    )
+    for index,source in enumerate(targets):
+        if index:
+            await asyncio.sleep(max(10,get_settings().page_gap))
+        await fetch_source_with_circuit_breaker(source,full_refresh)
 
 
-last_auto = {}
 next_check = None
 wake = asyncio.Event()
 
-async def auto_update(sources=None):
-    import time
-    if not get_settings().auto_collect: return
-    now=time.monotonic()
-    due=[src for src in (sources or SOURCES) if now-last_auto.get(src,-1e8)>=max(60,get_settings().update_check_interval)]
-    if not due:return
+
+async def auto_update():
+    from backend.cron.fixed import ZONE,claim
+    now=datetime.now(ZONE)
+    if not await asyncio.to_thread(claim,'lists',now) or not get_settings().auto_collect:
+        return
     token=bridge.automatic.set(True)
     try:
-        for src in due: last_auto[src]=now
-        await update_once(sources=due)
-        for src in due:
-            if STATUS.get(src,{}).get("state")=="等待扩展": last_auto.pop(src,None)
-            else: last_auto[src]=time.monotonic()
+        start=asyncio.get_running_loop().time()
+        stopped=set()
+        for index,src in enumerate(SOURCES):
+            if index:await asyncio.sleep(max(10,get_settings().page_gap))
+            if not get_settings().auto_collect or asyncio.get_running_loop().time()-start>=300:
+                break
+            family=src.split('_')[0]
+            if family in stopped:continue
+            await fetch_source_with_circuit_breaker(src)
+            if STATUS.get(src,{}).get('state') in ('失败','暂停重试','部分成功'):
+                stopped.add(family)
     finally:bridge.automatic.reset(token)
 
+
 async def run_periodic_updates():
-    import time
+    from backend.cron.fixed import ZONE,next_time
     global next_check
     while True:
         wake.clear()
-        try: await auto_update()
+        next_check=next_time(datetime.now(ZONE)) if get_settings().auto_collect else None
+        try:await auto_update()
         except Exception:logger.exception("定时刷新失败")
-        cfg=get_settings()
-        interval=max(60,cfg.update_check_interval)
-        now=time.monotonic()
-        delay=max(1,min([interval]+[v+interval-now for v in last_auto.values()]))
-        next_check=round(time.time()+delay) if cfg.auto_collect else None
-        try: await asyncio.wait_for(wake.wait(),delay)
+        try:await asyncio.wait_for(wake.wait(),15)
         except asyncio.TimeoutError:pass

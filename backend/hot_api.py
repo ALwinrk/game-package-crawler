@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from bs4 import BeautifulSoup
 
 from backend import hot, hot_sync
+from backend.config import get_settings
+from backend.cron.fixed import ZONE, claim, TIMES
 from backend.core import bridge
 from backend.db.database import get_connection
 
@@ -183,12 +185,12 @@ def launch_state(html, pkg):
     return "未确认"
 
 
-def next_jobs():
+def next_jobs(manual=False):
     with hot.db() as c:
         r = c.execute(
             """SELECT pkg FROM games WHERE paused=0 AND low<3 AND pkg!=''
-            AND (res=0 OR launched='') AND due<=? ORDER BY due LIMIT 1""",
-            (time.time(),),
+            AND (res=0 OR launched='') AND (due<=? OR ?) ORDER BY checked,due,id LIMIT 1""",
+            (time.time(),manual),
         ).fetchone()
         if not r:
             return []
@@ -235,82 +237,140 @@ def record(rows, infos, states):
             else:
                 valid = [hot.observe(c, i, s, v, vc) for s, v, vc in infos]
                 if not any(valid):
-                    problem = "无有效版本，将重试"
+                    problem = "无有效版本，等待后续排查"
             c.execute(
                 """UPDATE games SET checked=?,due=?,problem=?,icon=coalesce(?,icon) WHERE id=?""",
                 (now, now + hot.interval(row), problem, icon[0] if icon else None, i),
             )
 
 
+def local_versions(pkg):
+    return [("列表 "+r[0],r[1],r[2]) for r in get_connection().execute(
+        """SELECT source,version_name,version_code FROM daily_updates
+        WHERE package_name=? AND version_name!='' AND fetched_at>=datetime('now','-24 hours')
+        ORDER BY fetched_at ASC""",(pkg,))]
+
+
 async def scan(rows):
     from backend.core.http_client import http_get
-    from backend.core.orchestrator import query_single
-
+    from google_play_scraper.features.app import parse_dom
     pkg = rows[0]["pkg"]
-    states, infos, cache = {}, [], {}
-    if any(not r["res"] for r in rows):
-        result = await asyncio.wait_for(query_single(pkg), 180)
-        infos = [
-            (s, v.version or v.version_name, v.version_code)
-            for s, v in (result.results or {}).items()
-            if not v.error and v.package == pkg and v.listing != "历史记录"
-        ]
-    for r in rows:
-        if r["res"]:
-            region = next(
-                (
-                    code
-                    for key, code in (
-                        ("日服", "jp"),
-                        ("韩服", "kr"),
-                        ("台服", "tw"),
-                        ("港服", "hk"),
-                        ("东南亚", "sg"),
-                    )
-                    if key in r["name"]
-                ),
-                "us",
-            )
-            if region not in cache:
-                status_code, html = await http_get(
-                    f"https://play.google.com/store/apps/details?id={pkg}&hl=en&gl={region}"
-                )
-                cache[region] = (
-                    await asyncio.to_thread(launch_state, html, pkg)
-                    if status_code == 200
-                    else "未确认"
-                )
-            states[r["id"]] = (region.upper(), cache[region])
-    return infos, states
+    infos=await asyncio.to_thread(local_versions,pkg)
+    states={}
+    region=next((code for key,code in (("日服","jp"),("韩服","kr"),("台服","tw"),("港服","hk"),("东南亚","sg")) if key in rows[0]["name"]),"us")
+    url=f"https://play.google.com/store/apps/details?id={pkg}&hl=en&gl={region}"
+    status_code,html=await http_get(url)
+    if status_code in (403,429) or "g-recaptcha" in html or "unusual traffic" in html.lower():
+        raise PermissionError
+    if status_code not in (200,404):raise ConnectionError
+    if status_code==200:
+        if any(r["res"] for r in rows):
+            state=await asyncio.to_thread(launch_state,html,pkg)
+            for r in rows:
+                if r["res"] and r["name"]==rows[0]["name"]:
+                    states[r["id"]]=(region.upper(),state)
+        if any(not r["res"] for r in rows):
+            try:
+                data=await asyncio.to_thread(parse_dom,dom=html,app_id=pkg,url=url)
+                if data.get("version"):infos.append(("Google Play",data["version"],""))
+            except Exception:pass
+    return infos,states
+
+
+running=False
+message="等待排查"
+last_start=0.0
+
+
+def cooldown(until=0):
+    with hot.db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS hot_cooldown(id INTEGER PRIMARY KEY,until INTEGER)")
+        if until:c.execute("INSERT OR REPLACE INTO hot_cooldown VALUES(1,?)",(until,))
+        row=c.execute("SELECT until FROM hot_cooldown WHERE id=1").fetchone()
+        return row[0] if row else 0
+
+
+async def batch(manual=False):
+    global running,message,last_start
+    if running or time.monotonic()-last_start<60 and last_start:
+        return "正在排查或距上轮不足一分钟"
+    running=True
+    count=0
+    try:
+        if await asyncio.to_thread(cooldown)>time.time():
+            message="站点冷却中，已停止排查"
+            return message
+        if hot_sync.status["busy"]:
+            message="表格同步中，本轮跳过"
+            return message
+        last_start=time.monotonic()
+        await asyncio.to_thread(match_local)
+        seen=set()
+        for i in range(5):
+            if i:await asyncio.sleep(max(15,get_settings().detail_gap))
+            if not manual and not get_settings().hot_auto:break
+            if time.monotonic()-last_start>240:break
+            rows=await asyncio.to_thread(next_jobs,manual)
+            if not rows or rows[0]["pkg"] in seen:break
+            seen.add(rows[0]["pkg"])
+            message=f"正在排查第 {i+1} 个包名"
+            try:
+                values=await scan(rows)
+            except PermissionError:
+                await asyncio.to_thread(cooldown,int(time.time())+max(60,get_settings().cooldown_minutes)*60)
+                message="访问受限，已停查并冷却至少 60 分钟"
+                return message
+            except Exception:
+                message="读取异常，本轮停止"
+                return message
+            await asyncio.to_thread(record,rows,*values)
+            count+=1
+        message=f"本轮排查 {count} 个包名"
+        return message
+    finally:
+        running=False
+
+
+@router.get("/schedule")
+def schedule():
+    cfg=get_settings()
+    return dict(hot=cfg.hot_auto,lists=cfg.auto_collect,running=running,message=message,times=TIMES)
+
+
+@router.post("/schedule/control")
+async def toggle(group:str,enabled:bool):
+    if group not in ("hot","lists"):raise HTTPException(400)
+    from backend.cron.update_tracker import wake
+    get_settings().update({"hot_auto" if group=="hot" else "auto_collect":enabled})
+    wake.set()
+    return schedule()
+
+
+@router.post("/schedule/check")
+async def check():
+    return {"message":await batch(True)}
 
 
 async def monitor():
-    bridge.priority.set(10)
-    bridge.automatic.set(True)
-    next_match = 0
-    sent = None
+    sent=None
     while True:
         try:
-            if time.monotonic() >= next_match:
-                await asyncio.to_thread(match_local)
-                next_match = time.monotonic() + 300
+            now=datetime.now(ZONE)
+            if await asyncio.to_thread(claim,"hot",now) and get_settings().hot_auto:
+                # Let the 10:10 sheet import finish before reading the local roster.
+                if now.strftime("%H:%M")==TIMES[0]:
+                    await asyncio.sleep(16)
+                    for _ in range(30):
+                        if not hot_sync.status["busy"] or not get_settings().hot_auto:break
+                        await asyncio.sleep(2)
+                if get_settings().hot_auto:await batch()
             if bridge.session:
-                info = await asyncio.to_thread(status)
-                key = (bridge.session, info["seq"], info["pending"])
-                if sent != key:
-                    await bridge.session.send_json(
-                        dict(hot=True, seq=info["seq"], pending=info["pending"])
-                    )
-                    sent = key
-            rows = await asyncio.to_thread(next_jobs)
-            if rows and not hot_sync.status["busy"]:
-                try:
-                    values = await scan(rows)
-                except Exception:
-                    values = [], {}
-                await asyncio.to_thread(record, rows, *values)
+                info=await asyncio.to_thread(status)
+                key=(bridge.session,info["seq"],info["pending"])
+                if sent!=key:
+                    await bridge.session.send_json(dict(hot=True,seq=info["seq"],pending=info["pending"]))
+                    sent=key
         except Exception as exc:
             from loguru import logger
-
-            logger.warning("热游检测异常 {}", type(exc).__name__)
+            logger.warning("热游检测异常 {}",type(exc).__name__)
         await asyncio.sleep(10)

@@ -361,7 +361,7 @@ async def panel(source, stats, full):
             ]
     rows = {}
     errors = []
-    for url in urls:
+    for url in (urls[:1] if bridge.automatic.get() else urls):
         try:
             html = await shared_page(url, 3 if bridge.automatic.get() else 2)
             page = parse_rows(section(html, source), site)
@@ -421,7 +421,7 @@ async def panel(source, stats, full):
         ):
             continue
         candidates.append((attempt[0] if attempt else "", pkg))
-    if not errors:
+    if not errors and not bridge.automatic.get():
         for _, pkg in sorted(candidates, key=lambda x: x[0])[:3]:
             row = rows[pkg]
             try:

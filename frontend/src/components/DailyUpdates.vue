@@ -12,10 +12,11 @@
           </el-checkbox-group>
         </el-popover>
         <el-button @click="refreshPanel" :loading="loadingPanel">刷新面板</el-button>
-        <el-button type="primary" :icon="Refresh" @click="refreshIncremental" :loading="loadingIncr" :disabled="!selectedSources.length">增量刷新</el-button>
+        <el-button type="primary" :icon="Refresh" @click="refreshIncremental" :loading="loadingIncr" :disabled="!selectedSources.length">手动排查（增量）</el-button>
         <el-button @click="refreshFull" :loading="loadingFull" :disabled="!selectedSources.length">全量刷新</el-button>
       </div>
     </header>
+    <FixedSchedule group="lists" />
     <div class="connection">
       <span :class="chrome.connected?'ok':'problem'">● {{chrome.connected?'Chrome 已连接':chrome.paired?'等待重连':'扩展未配对'}}</span>
       <span>任务 {{chrome.pending||0}} · 排队 {{chrome.waiting||0}}</span>
@@ -92,6 +93,7 @@
 </template>
 
 <script setup lang="ts">
+import FixedSchedule from "./FixedSchedule.vue"
 import { shallowRef,computed, watch, ref, reactive, onMounted, onUnmounted } from 'vue'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'

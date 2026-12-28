@@ -171,20 +171,6 @@ async def socket(ws: WebSocket):
         session = ws
         await ws.send_json({"ready": True})
 
-        if get_settings().auto_collect:
-            from backend.cron.update_tracker import auto_update
-
-            asyncio.create_task(
-                auto_update(
-                    sources=[
-                        "apkpure",
-                        "apkpure_intl",
-                        "apkcombo",
-                        "apkcombo_new",
-                        "apkcombo_trending",
-                    ]
-                )
-            )
         while True:
             msg = await asyncio.wait_for(ws.receive_json(), 55)
             if msg.get("ping"):

@@ -69,8 +69,7 @@
 
         <div class="setting-group">
           <div class="group-title">采集与性能</div>
-          <el-form-item label="定时采集"><el-switch v-model="config.auto_collect" /></el-form-item>
-          <el-form-item label="自动间隔（分钟）"><el-input-number :model-value="config.update_check_interval/60" @change="v=>config.update_check_interval=Math.round((v||30)*60)" :min="1" :max="1440" /></el-form-item>
+          <p>自动排查按北京时间 10:10、11:10、14:00、16:00、17:30 执行。请在实时更新和热游更新面板分别开启或暂停。</p>
           <el-form-item label="同站间隔（秒）"><el-input-number v-model="config.page_gap" :min="1" :max="120" /></el-form-item>
           <el-form-item label="补查间隔（秒）"><el-input-number v-model="config.detail_gap" :min="1" :max="180" /></el-form-item>
           <el-form-item label="批量间隔（秒）"><el-input-number v-model="config.batch_gap" :min="1" :max="120" /></el-form-item>
@@ -271,7 +270,7 @@ async function saveConfig() {
     const resp = await fetch(`${store.apiBase}/api/config`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(config),
+      body: JSON.stringify({...config,auto_collect:undefined,hot_auto:undefined}),
     })
     if (!resp.ok) {
       const err = await resp.json().catch(() => ({ detail: `HTTP ${resp.status}` }))
