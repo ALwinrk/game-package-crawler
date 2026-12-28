@@ -37,7 +37,7 @@
       <el-table-column label="游戏 / 包名" min-width="260">
         <template #default="{row:r}">
           <div class="identity">
-            <el-avatar shape="square" :size="40" :src="r.icon||undefined">{{r.name.slice(0,1)}}</el-avatar>
+            <el-avatar :key="r.icon || r.id" shape="square" :size="48" :src="r.icon||undefined">{{r.name.slice(0,1)}}</el-avatar>
             <div><strong>{{r.name}}</strong><br><small>{{r.pkg||'待匹配'}}</small></div>
           </div>
         </template>

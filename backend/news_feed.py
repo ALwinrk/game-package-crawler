@@ -26,7 +26,7 @@ FEEDS = {
     ),
     GM: ("/platforms/mobile", 'a[href*="gematsu.com/20"]', 60),
 }
-MOBILE = r"Android|\biOS\b|mobile|手機|手遊|手游|安卓|雙平台|App Store|Google Play"
+MOBILE = r"(?<![A-Za-z])PC(?![A-Za-z])|Steam|Windows|電腦版|电脑版|Android|\biOS\b|mobile|手機|手遊|手游|安卓|雙平台|App Store|Google Play"
 DETAIL = r"专访|專訪|新游|新遊|新作|首曝|亮相|推出|上[線线]|測試|测试|預約|预约|launch|release|coming|brings|sees|arrives|debuts|available|out now|announced|pre-reg|beta|interview"
 IGNORE = r"週年|周年|更新|聯動|联动|活動|活动|賽季|赛季|collab|\bupdate\b|shutdown|shutting down|DLC|expansion"
 REGIONS = {
@@ -63,9 +63,14 @@ def scopes(title, body):
     platforms = find(
         {
             "Android": "Android|安卓|Google Play|雙平台|双平台",
+            "PC":r"(?<![A-Za-z])PC(?![A-Za-z])|Windows|Steam|電腦版|电脑版|端游|端遊",
             "iOS": r"\biOS\b|iPhone|App Store|雙平台|双平台",
         }
     )
+    if re.search(r"Android|安卓|Google Play",body[:450],re.I) and "Android" not in platforms:
+        platforms=[p for p in platforms if p!="未知"]+["Android"]
+    if re.search(r"(?<![A-Za-z])PC(?![A-Za-z])|Windows|Steam",body[:450],re.I) and "PC" not in platforms:
+        platforms=[p for p in platforms if p!="未知"]+["PC"]
     regions = find(REGIONS)
     return [(p, r) for p in platforms for r in regions]
 
@@ -135,6 +140,13 @@ def soft_list(html):
             )
         )
     return out
+
+
+def detail_data(html):
+    soup=BeautifulSoup(html,"lxml")
+    root=soup.select_one("article,.entry-content,.article-content,.news-content,main") or soup
+    packages={hot.package(a["href"]) for a in root.select("a[href]")} - {""}
+    return body_text(html),next(iter(packages)) if len(packages)==1 else ""
 
 
 def body_text(html):
@@ -366,7 +378,7 @@ async def scan():
                             issues.append("首页 " + issue(exc))
                     new = [a for a in found.values() if history.get(a.url) != a.fp]
                     stats["fresh"] = len(new)
-                    stats["mobile"] = sum(a.mobile for a in found.values())
+                    stats["mobile"] = sum(any(p in ("Android","PC") for p,_ in scopes(a.title,a.summary)) for a in found.values())
 
                     pending = {
                         a.url: (a, tries, quiet)
@@ -383,10 +395,10 @@ async def scan():
                         async with detail_slots:
                             try:
                                 text = await asyncio.to_thread(
-                                    body_text,
+                                    detail_data,
                                     await asyncio.wait_for(get(client, a.url), 10),
                                 )
-                                if len(text) < 25:
+                                if len(text[0]) < 25 and not text[1]:
                                     raise ValueError("正文不足")
                                 return text
                             except Exception as exc:
@@ -396,7 +408,7 @@ async def scan():
                     candidates = [
                         a
                         for a in new
-                        if "#" not in a.url
+                        if "#" not in a.url and scopes(a.title,a.summary)!=[("iOS","未知")]
                         and re.search(DETAIL, a.title, re.I)
                         and not re.search(IGNORE, a.title, re.I)
                         and (
@@ -434,25 +446,24 @@ async def scan():
                         for a, tries, quiet in pending.values()
                     )
                     for a in new + [article for article in batch if article not in new]:
-                        body = bodies.get(a.url, "")
+                        body,pkg = bodies.get(a.url) or ("","")
                         if (
                             a.url in pending
                             and a.url not in bodies
                             and classify(a.title, a.summary) is None
                         ):
                             continue
-                        context = a.summary + " " + (body or "")
+                        context = a.summary + " " + body + (" Android" if pkg else "")
                         if not a.mobile:
-                            if not re.search(MOBILE, context, re.I):
+                            if not re.search(MOBILE, a.title+" "+context, re.I):
                                 continue
-                            if a in new:
-                                stats["mobile"] += 1
+
                         info = classify(a.title, context)
                         if info and not re.search(IGNORE, a.title, re.I):
-                            stats["hits"] += 1
                             for platform, region in scopes(a.title, context):
+                                if platform=="iOS":continue
                                 events.append(
-                                    (*info, a.title[:300], a.url, platform, region)
+                                    (*info, a.title[:300], a.url, platform, region,pkg)
                                 )
                 except Exception as exc:
                     issues.append(issue(exc))

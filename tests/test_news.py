@@ -40,21 +40,21 @@ def test_save(db):
     def save(rows, site="GameKee"):
         return news.save({site: ("HTTP", 10, rows, "")}, now, "test")
 
-    item = ("A", "预约", "a", "https://example.com")
+    item = ("A", "预约", "a", "https://example.com","Android","未知")
     assert not save([item])
     assert not save([], "Gematsu")
     assert news.done("test")
     assert not save([item], "Gematsu")
-    assert save([("A", "上线报道", "b", "url")]) == ["预约转上线报道 · A"]
+    assert save([("A", "上线报道", "b", "url","Android","未知")]) == ["预约转上线报道 · A"]
     with hot.db() as c:
         c.execute(
             "INSERT INTO games(k,name,res,pkg) VALUES('wingit','Wing It',1,'com.test.game')"
         )
-    new = [("Wing It", "上线报道", "c", "url"), ("B", "首次公开", "d", "url")]
+    new = [("Wing It", "上线报道", "c", "url"), ("B", "首次公开", "d", "url","PC","未知")]
     assert save(new) == ["预约转上线报道 · Wing It", "发现新游 · B"]
     assert not save(new)
     assert news.listing()["events"][1]["pkg"] == "com.test.game"
-    assert len(news.listing()["events"]) == 4
+    assert len(news.listing()["events"]) == 3
 
 
 @pytest.mark.asyncio
@@ -161,9 +161,9 @@ def test_scoped(db):
     assert "预约转上线" in save(feed.GM, [launch])[0]
     assert (
         len(save(feed.GK, [launch[:-1] + ("韩国",), launch[:-2] + ("iOS", "日本")]))
-        == 2
+        == 1
     )
-    assert len(news.listing()["events"]) == 4
+    assert len(news.listing()["events"]) == 1
     news.init()
     assert not save(feed.GK, [launch])
 
@@ -185,7 +185,7 @@ async def test_incremental_two_rounds(db, monkeypatch):
         if url == feed.SOFT:
             return '<div class="body-copy"><h3>Soft Test</h3><ul><li>Platform: iOS</li></ul></div>'
         if url.endswith("/article"):
-            return "<article><p>開發團隊首次公開手機遊戲，今日正式開放全球 CBT 封測招募，歡迎參加。</p></article>"
+            return "<article><p>開發團隊首次公開 Android 手機遊戲，今日正式開放全球 CBT 封測招募，歡迎參加。</p></article>"
         return "first"
 
     def extract(site, html, *args):
@@ -230,3 +230,29 @@ def test_sections():
         )
         == 1
     )
+
+def test_merge_platforms_and_aliases(db):
+    rows=[("A","预约","Android","a","Android","日本","com.test.a"),
+          ("别名","预约","PC","b","PC","中国大陆","com.test.a"),
+          ("A","测试","Android","c","Android","韩国","com.test.b"),
+          ("苹果","测试","iOS","d","iOS","日本","")]
+    news.save({feed.PG:("HTTP",4,rows,"")},datetime.now(),"")
+    items=news.listing()["events"]
+    assert len(items)==2
+    assert next(x for x in items if x["pkg"]=="com.test.a")["platform"]=="安卓、PC"
+    assert news.listing()["sites"][0]["hits"]==2
+    assert feed.detail_data('<article><a href="https://play.google.com/store/apps/details?id=com.test.a">Play</a></article>')[1]=="com.test.a"
+
+def test_hot_icons_and_package(db,monkeypatch):
+    import sqlite3
+    from backend import hot_api
+    db2=sqlite3.connect(":memory:")
+    db2.execute("CREATE TABLE daily_updates(package_name,icon_url,fetched_at)")
+    monkeypatch.setattr(hot_api,"get_connection",lambda:db2)
+    with hot.db() as c:
+        c.executemany("INSERT INTO games(name,k,pkg) VALUES(?,?,?)",[(x,x,"com.game.demo") for x in ("甲","乙")])
+    hot_api.store_icon("com.game.demo",'<meta property="og:image" content="https://play-lh.googleusercontent.com/icon">')
+    result=hot_api.listing()
+    assert result["total"]==1 and result["items"][0]["icon"].endswith("/icon")
+    hot_api.action(result["items"][0]["id"],{"op":"pause"})
+    with hot.db() as c:assert c.execute("SELECT SUM(paused) FROM games").fetchone()[0]==2

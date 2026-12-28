@@ -69,7 +69,7 @@ def test_hot_rules(isolated):
             row("Demo-PC（27年3.2上线）", "", "预约搭建"),
             row("Demo(PC)", 999),
             row("Other", 100),
-            row("预约游戏", "", "预约搭建"),
+            row("预约游戏", "", "预约搭建", "org.demo.reserve"),
             row("新游", "", "是"),
             ["国内游戏"],
             row("x", 200),
@@ -134,7 +134,7 @@ def test_workbook(isolated, tmp_path, monkeypatch):
         s = w.create_sheet(f"{d.month}月{d.day}日 (2)")
         s.append(header)
         s.append(row("demo", 200))
-        s.append(row("sample" + str(i), 100, "预约更新"))
+        s.append(row("sample" + str(i), 100, "预约更新", f"org.demo.sample{i}"))
     monkeypatch.setattr(sync, "book", tmp_path / "test.xlsx")
     monkeypatch.setattr(sync, "status", dict(completed=0, failed=[]))
     w.save(sync.book)

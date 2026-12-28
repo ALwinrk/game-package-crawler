@@ -141,6 +141,48 @@ def init():
   """)
 
 
+def packages(c):
+    found={}
+    for name,pkg in c.execute("SELECT name,pkg FROM games WHERE pkg!='' UNION ALL SELECT name,pkg FROM news_events WHERE pkg!=''"):
+        if hot.PKG.fullmatch(pkg.strip()):
+            found.setdefault(key(name),set()).add(pkg.strip().lower())
+    return {k:next(iter(v)) for k,v in found.items() if len(v)==1}
+
+
+def grouped(c):
+    from backend.news_feed import scopes
+    lookup=packages(c)
+    games={}
+    for r in c.execute("""SELECT e.*,s.platform,s.region FROM news_events e
+        LEFT JOIN news_scope s ON s.event=e.id ORDER BY e.id DESC"""):
+        name=key(r["name"])
+        pkg=(r["pkg"] or lookup.get(name,"")).strip().lower()
+        platforms={r["platform"]}
+        if r["platform"] in (None,"未知"):
+            platforms={p for p,_ in scopes(r["title"],"")}
+            if pkg:platforms.add("Android")
+        platforms &= {"Android","PC"}
+        if not platforms:continue
+        identity=pkg or "#"+name
+        if identity not in games:
+            if len(games)>=200:continue
+            games[identity]=dict(dict(r),pkg=pkg,platforms=set(),regions={},sites={},links={})
+        item=games[identity]
+        item["platforms"].update(platforms)
+        if r["region"] and r["region"]!="未知":item["regions"][r["region"]]=1
+        for field in ("notice","matched"):
+            item[field]=item[field] or r[field]
+        for site,url in c.execute("SELECT site,url FROM news_sources WHERE event=?",(r["id"],)):
+            item["sites"][site]=1
+            item["links"][url]=site
+    for item in games.values():
+        platforms=item.pop("platforms")
+        item["platform"]="、".join(label for p,label in (("Android","安卓"),("PC","PC")) if p in platforms)
+        item["region"]="、".join(item.pop("regions")) or "未知"
+        item["sources"]="、".join(item.pop("sites"))
+    return list(games.values())
+
+
 def save(report, when, period):
     stamp = when.strftime("%Y-%m-%d %H:%M")
     alerts = []
@@ -149,20 +191,32 @@ def save(report, when, period):
             r[0] for r in c.execute("SELECT DISTINCT site FROM news_runs WHERE total>0")
         }
         reserved = None
+        lookup=packages(c)
+        notified=set()
+        for _,_,entries,_ in report.values():
+            for entry in entries:
+                if len(entry)>6 and entry[6]:
+                    label=key(entry[0])
+                    pkg=entry[6].lower()
+                    if lookup.setdefault(label,pkg)!=pkg:lookup[label]=""
         for site, (mode, total, rows, error) in report.items():
             run_id = c.execute(
                 "INSERT INTO news_runs VALUES(NULL,?,?,?,?,?,?)",
                 (stamp, site, mode, total, error, period),
             )
             stats = getattr(report, "stats", {}).get(site, {})
-            stats["inserted"] = 0
+            hits=set()
+            added=set()
             for name, state, title, url, *scope in rows:
-                platform, region = scope or ("未知", "未知")
-                game = key(name)
+                platform,region=scope[:2] or ("未知","未知")
+                game=key(name)
+                pkg=(scope[2] if len(scope)>2 else "") or lookup.get(game,"")
+                if platform=="未知" and pkg:platform="Android"
+                if platform not in ("Android","PC"):continue
+                identity=pkg.lower() or "#"+game
+                hits.add(identity)
                 k = (
-                    game
-                    if (platform, region) == ("未知", "未知")
-                    else "|".join([game, platform, region])
+                    "|".join([identity if pkg else game, platform, region])
                 )
                 previous = {
                     r[0]
@@ -182,6 +236,9 @@ def save(report, when, period):
                         )
                     }
                 match = reserved.get(game)
+                if pkg:
+                    match=next((r for r in reserved.values() if r["pkg"].lower()==pkg.lower()),match)
+                    if match and match["pkg"] and match["pkg"].lower()!=pkg.lower():match=None
                 reserved_before = c.execute(
                     "SELECT 1 FROM news_events WHERE k=? AND state='预约' UNION ALL SELECT 1 FROM news_scope s JOIN news_events e ON e.id=s.event WHERE s.game=? AND e.state='预约' AND (s.region IN (?, '全球','未知') OR ?='未知') AND (s.platform IN (?, '未知') OR ?='未知') LIMIT 1",
                     (game, game, region, region, platform, platform),
@@ -196,12 +253,12 @@ def save(report, when, period):
                         notice = "预约转上线报道"
                     elif not previous and not match:
                         notice = "发现新游"
-                if notice:
+                if notice and identity not in notified:
+                    notified.add(identity)
                     alerts.append(
                         notice
                         + " · "
                         + name
-                        + (" · " + platform + " / " + region if scope else "")
                     )
                 row = c.execute(
                     "INSERT INTO news_events VALUES(NULL,?,?,?,?,?,?,?,?,?,?)",
@@ -214,18 +271,19 @@ def save(report, when, period):
                         site,
                         url,
                         match["name"] if match else "",
-                        match["pkg"] if match else "",
+                        pkg,
                         notice,
                     ),
                 )
                 c.execute(
                     "INSERT INTO news_sources VALUES(?,?,?)", (row.lastrowid, site, url)
                 )
-                stats["inserted"] += 1
+                added.add(identity)
                 c.execute(
                     "INSERT INTO news_scope VALUES(?,?,?,?)",
                     (row.lastrowid, platform, region, game),
                 )
+            stats.update(hits=len(hits),inserted=len(added))
             c.execute(
                 "INSERT INTO news_stats VALUES(?,?)",
                 (run_id.lastrowid, json.dumps(stats)),
@@ -319,9 +377,7 @@ def listing():
 
         return dict(
             busy=busy,
-            events=rows(
-                """SELECT e.*, s.platform,s.region, (SELECT group_concat(site,'、') FROM news_sources WHERE event=e.id) AS sources FROM news_events e LEFT JOIN news_scope s ON s.event=e.id ORDER BY id DESC LIMIT 200"""
-            ),
+            events=grouped(c),
             sites=[
                 {**r, **json.loads(r["summary"] or "{}")}
                 for r in rows(

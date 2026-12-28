@@ -19,7 +19,7 @@
       <el-table-column v-for="col in columns" :key="col[0]" :prop="col[0]" :label="col[1]" align="right" min-width="72"/>
       <el-table-column prop="stamp" label="北京时间" width="140"/>
     </el-table>
-    <p>列表按链接去重。增量包含新增和标题变更，详情为本轮请求数，待补为留到下轮的详情，命中为识别出状态的文章数。入库按游戏、平台、地区和状态去重，一篇报道可能对应多条记录。</p>
+    <p>列表按链接去重。增量包含新增和标题变更，详情为本轮请求数，待补为留到下轮的详情，命中与入库按站内游戏去重，仅统计安卓和 PC。</p>
     <el-alert v-if="failure" type="warning" :title="failure" />
     <el-tabs v-model="mode">
       <el-tab-pane label="最近资讯" name="all"/>
@@ -33,16 +33,16 @@
       <el-table-column prop="error" label="读取异常"/>
     </el-table>
     <template v-else>
-      <p>最近 200 条线索 · 上线报道需核实区服和商店下载状态，不会自动修改热游记录。</p>
+      <p>最近 200 款游戏 · 上线报道需核实区服和商店下载状态，不会自动修改热游记录。</p>
       <el-table :data="rows" max-height="440" empty-text="暂无匹配资讯">
         <el-table-column prop="stamp" label="发现时间" width="150"/>
         <el-table-column label="游戏 / 原文" min-width="260">
-          <template #default="{row}"><b>{{row.name}}</b><br>
+          <template #default="{row}"><b>{{row.name}}　{{row.platform}}</b><br>
             <a :href="row.url" target="_blank" rel="noopener noreferrer">{{row.title}}</a>
           </template>
         </el-table-column>
-        <el-table-column label="平台 / 地区" width="118">
-          <template #default="{row}">{{row.platform || '未知'}}<br>{{row.region || '未知'}}</template>
+        <el-table-column label="地区" width="118">
+          <template #default="{row}">{{row.region || '未知'}}</template>
         </el-table-column>
         <el-table-column prop="state" label="状态" width="108"/>
         <el-table-column prop="notice" label="提醒" width="150"/>
@@ -57,7 +57,7 @@
 import {computed,ref,onUnmounted,watch} from 'vue'
 import {useAppStore} from '../stores/app'
 const store=useAppStore()
-const columns=[['pages','页 / 批'],['total','列表'],['mobile','手游'],['fresh','增量'],['details','详情'],['waiting','待补'],['hits','命中'],['inserted','入库']]
+const columns=[['pages','页 / 批'],['total','列表'],['mobile','安卓或PC'],['fresh','增量'],['details','详情'],['waiting','待补'],['hits','命中'],['inserted','入库']]
 const mode=ref('all'), running=ref(false), failure=ref('')
 const data=ref<any>({events:[],errors:[],sites:[]})
 const rows=computed(()=>data.value.events.filter((r:any)=>mode.value==='all'||r[mode.value]))

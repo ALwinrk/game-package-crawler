@@ -58,36 +58,40 @@ def listing(q: str = "", mode: str = "", page: int = 1):
         where += " AND (instr(lower(name),lower(?)) OR instr(pkg,?))"
         args = [q[:180]] * 2
     with hot.db() as c:
-        total = c.execute("SELECT count(*) FROM games WHERE " + where, args).fetchone()[
-            0
-        ]
-        rows = c.execute(
-            "SELECT * FROM games WHERE "
-            + where
-            + " ORDER BY pending DESC,n DESC,id LIMIT 50 OFFSET ?",
-            (*args, 50 * (max(1, min(page, 100000)) - 1)),
-        )
-        items = []
+        identity="coalesce(nullif(lower(trim(pkg)),''),'#'||id)"
+        total=c.execute(f"SELECT count(DISTINCT {identity}) FROM games WHERE "+where,args).fetchone()[0]
+        rows=c.execute(f"""WITH ranked AS (SELECT *,row_number() OVER(
+            PARTITION BY {identity} ORDER BY pending DESC,n DESC,id) AS rn FROM games WHERE {where})
+            SELECT * FROM ranked WHERE rn=1 ORDER BY pending DESC,n DESC,id LIMIT 50 OFFSET ?""",
+            (*args,50*(max(1,min(page,100000))-1))).fetchall()
+        items=[]
+        icons={}
+        pkgs=[r["pkg"].strip().lower() for r in rows if r["pkg"]]
+        if pkgs and get_connection().execute("SELECT 1 FROM sqlite_master WHERE name='daily_updates'").fetchone():
+            marks=','.join('?' for _ in pkgs)
+            for pkg,icon in get_connection().execute(f"""SELECT lower(package_name),icon_url FROM daily_updates
+                WHERE lower(package_name) IN ({marks}) AND icon_url LIKE 'https://%' ORDER BY fetched_at DESC""",pkgs):
+                icons.setdefault(pkg,icon)
         for r in rows:
-            v = dict(r)
-            v["versions"] = [
-                dict(x)
-                for x in c.execute("SELECT * FROM versions WHERE id=?", (r["id"],))
-            ]
-            v["events"] = [
-                dict(x)
-                for x in c.execute(
-                    "SELECT * FROM alerts WHERE id=? ORDER BY seq DESC LIMIT 10",
-                    (r["id"],),
-                )
-            ]
+            v=dict(r)
+            peers=members(c,r)
+            ids=[x["id"] for x in peers]
+            v["icon"]=next((x["icon"] for x in peers if x["icon"]),None) or icons.get(r["pkg"].strip().lower(),"")
+            marks=','.join('?' for _ in ids)
+            v["versions"]=[dict(x) for x in c.execute(f"SELECT * FROM versions WHERE id IN ({marks})",ids)]
+            v["events"]=[dict(x) for x in c.execute(f"SELECT * FROM alerts WHERE id IN ({marks}) ORDER BY seq DESC LIMIT 10",ids)]
             items.append(v)
         return dict(items=items, total=total, **summary(c))
 
 
+def members(c,row):
+    if not row["pkg"].strip():return [row]
+    return c.execute("SELECT * FROM games WHERE lower(trim(pkg))=?",(row["pkg"].strip().lower(),)).fetchall()
+
+
 def summary(c):
     return dict(
-        pending=c.execute("SELECT count(*) FROM games WHERE pending=1").fetchone()[0],
+        pending=c.execute("SELECT count(DISTINCT coalesce(nullif(lower(trim(pkg)),''),'#'||id)) FROM games WHERE pending=1").fetchone()[0],
         seq=c.execute("SELECT ifnull(max(seq),0) FROM alerts").fetchone()[0],
         sheets=c.execute("SELECT count(*) FROM sheets").fetchone()[0],
         sync=hot_sync.status.copy(),
@@ -116,12 +120,12 @@ def action(i: int, body: dict):
                 hot.reset(c, i)
             c.execute("UPDATE games SET manual=1,pkg=?,due=-1 WHERE id=?", (p, i))
         elif op == "done":
-            if not hot.acknowledge(c, i, int(body.get("seq", 0))):
+            if not all(hot.acknowledge(c,x["id"],int(body.get("seq",0))) for x in members(c,row)):
                 raise HTTPException(409, "有新提醒，请刷新后确认")
         elif op == "track":
             c.execute("UPDATE games SET tracking=1,res=0,due=-1 WHERE id=?", (i,))
         elif op == "pause":
-            c.execute("UPDATE games SET paused=1-paused WHERE id=?", (i,))
+            c.executemany("UPDATE games SET paused=? WHERE id=?", [(1-row["paused"],x["id"]) for x in members(c,row)])
         elif op == "check":
             c.execute("UPDATE games SET due=-1 WHERE id=?", (i,))
         else:
@@ -239,7 +243,7 @@ def record(rows, infos, states):
                 if not any(valid):
                     problem = "无有效版本，等待后续排查"
             c.execute(
-                """UPDATE games SET checked=?,due=?,problem=?,icon=coalesce(?,icon) WHERE id=?""",
+                """UPDATE games SET checked=?,due=?,problem=?,icon=coalesce(nullif(icon,''),?) WHERE id=?""",
                 (now, now + hot.interval(row), problem, icon[0] if icon else None, i),
             )
 
@@ -249,6 +253,16 @@ def local_versions(pkg):
         """SELECT source,version_name,version_code FROM daily_updates
         WHERE package_name=? AND version_name!='' AND fetched_at>=datetime('now','-24 hours')
         ORDER BY fetched_at ASC""",(pkg,))]
+
+
+def store_icon(pkg,html):
+    soup=BeautifulSoup(html,"html.parser")
+    for el in soup.select('meta[property="og:image"], img[itemprop="image"], img[alt="Icon image"]'):
+        url=el.get("content") or el.get("src","")
+        if re.match(r"^https://[a-z0-9.-]+\.(googleusercontent\.com|ggpht\.com)/",url,re.I):
+            with hot.db() as c:
+                c.execute("UPDATE games SET icon=? WHERE pkg=?",(url,pkg))
+            return
 
 
 async def scan(rows):
@@ -264,6 +278,7 @@ async def scan(rows):
         raise PermissionError
     if status_code not in (200,404):raise ConnectionError
     if status_code==200:
+        await asyncio.to_thread(store_icon,pkg,html)
         if any(r["res"] for r in rows):
             state=await asyncio.to_thread(launch_state,html,pkg)
             for r in rows:

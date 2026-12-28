@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS games(id INTEGER PRIMARY KEY,k TEXT UNIQUE,name TEXT,
  problem TEXT DEFAULT '',icon TEXT DEFAULT '',pending INTEGER DEFAULT 0,tracking INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS due ON games(due) WHERE paused=0 AND low<3 AND pkg!='';
 CREATE INDEX IF NOT EXISTS packages ON games(pkg);
+CREATE INDEX IF NOT EXISTS hot_normalized_package ON games(lower(trim(pkg)));
 CREATE INDEX IF NOT EXISTS rank ON games(pending DESC,n DESC,id);
 CREATE TABLE IF NOT EXISTS versions(id INTEGER,source TEXT,base TEXT,bc TEXT,current TEXT,cc TEXT,
  PRIMARY KEY(id,source));
