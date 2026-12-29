@@ -8,7 +8,7 @@ from datetime import datetime, timezone, timedelta
 from urllib.parse import urljoin, urlsplit
 import json
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from loguru import logger
 from backend import hot, hot_api
 
@@ -73,6 +73,7 @@ def classify(title, summary=""):
         title,
         flags=re.I,
     )
+    title=re.sub(r"^(.+?) [‘'](?:Mobile )?Tech Alpha[’'] for Android set for (.+)$",r"\1 enters Android alpha test \2",title,flags=re.I)
     zh = re.search("《([^》]+)》", title)
     if zh:
         name = zh[1]
@@ -113,7 +114,7 @@ def classify(title, summary=""):
     ):
         state = "预约"
     elif re.search(
-        r"首测|首測|封测|CBT|OBT|试玩招募|測試|封測|公測|公测|测试|beta|soft launch|early access",
+        r"alpha test|首测|首測|封测|CBT|OBT|试玩招募|測試|封測|公測|公测|测试|beta|soft launch|early access",
         signal,
         re.I,
     ):
@@ -131,7 +132,7 @@ def classify(title, summary=""):
     ):
         state = "上线报道"
     elif re.search(
-        r"首曝|新游|新遊|正式亮相|首次公開|正式公開|首度曝光|新作|首次公布|announced",
+        r"正式公開|正式公开|首曝|新游|新遊|正式亮相|首次公開|正式公開|首度曝光|新作|首次公布|announced",
         signal,
         re.I,
     ):
@@ -240,7 +241,7 @@ def save(report, when, period):
     alerts = []
     with hot.db() as c:
         known = {
-            r[0] for r in c.execute("SELECT DISTINCT site FROM news_runs WHERE total>0")
+            r[0] for r in c.execute("SELECT DISTINCT site FROM news_runs WHERE total>0 AND mode!='本地 HTML'")
         }
         reserved = None
         lookup=packages(c)
@@ -262,7 +263,7 @@ def save(report, when, period):
                     ON CONFLICT(site) DO UPDATE SET strikes=strikes+1,
                     until=CASE WHEN strikes>=1 THEN ? ELSE excluded.until END""",
                     (site,int(when.timestamp())+21600,int(when.timestamp())+86400))
-            elif total:
+            elif total and mode!="本地 HTML":
                 c.execute("UPDATE news_guard SET strikes=0,until=0 WHERE site=?",(site,))
             stats = getattr(report, "stats", {}).get(site, {})
             hits=set()
@@ -388,7 +389,7 @@ def controls(c):
     for site,paused,until in c.execute("SELECT site,paused,until FROM news_guard"):
         if site in result:
             result[site].update(paused=bool(paused),until=datetime.fromtimestamp(until,ZONE).strftime("%m-%d %H:%M") if until>now else "")
-    for site,stamp in c.execute("SELECT site,max(stamp) FROM news_runs WHERE total>0 GROUP BY site"):
+    for site,stamp in c.execute("SELECT site,max(stamp) FROM news_runs WHERE total>0 AND mode!='本地 HTML' GROUP BY site"):
         if site in result:result[site]["last_ok"]=stamp
     return result
 
@@ -475,3 +476,29 @@ def listing():
                 "SELECT * FROM news_runs WHERE error!='' ORDER BY id DESC LIMIT 50"
             ),
         )
+
+@router.post("/import")
+async def import_page(request: Request):
+    global busy
+    from fastapi import HTTPException
+    from backend.news_feed import offline,Report
+    if busy:raise HTTPException(409,"正在排查")
+    busy=True
+    try:
+        raw=bytearray()
+        async for part in request.stream():
+            if len(raw)+len(part)>4_000_000:raise HTTPException(413,"单页上限 4 MB")
+            raw.extend(part)
+        try:
+            site,articles,events=await asyncio.to_thread(offline,raw.decode("utf-8-sig"))
+        except (ValueError,UnicodeError):
+            raise HTTPException(400,"无法识别列表，请选择四站手游专栏保存的 HTML")
+        report=Report()
+        report[site]=("本地 HTML",len(articles),events,"")
+        report.quiet.update(a.url for a in articles)
+        report.stats[site]=dict(pages=1,details=0,stop="离线导入",baseline=True)
+        await asyncio.to_thread(save,report,datetime.now(ZONE),"")
+        candidates={e[3]:e[2] for e in events if e[4]=="未知"}
+        return dict(site=site,count=len(articles),candidates=candidates,**report.stats[site])
+    finally:
+        busy=False

@@ -2,8 +2,15 @@
   <section class="news">
     <header>
       <div><h2>手游资讯监控</h2>北京时间 09、11、13、15、17 点 · 各站首次成功读取只建立基线</div>
+      <input ref="files" type="file" accept=".html,.htm" multiple hidden @change="importPages">
+      <el-button :disabled="running||data.busy" @click="files?.click()">导入本地 HTML</el-button>
       <el-button type="primary" :loading="running || data.busy" @click="run()">立即排查</el-button>
     </header>
+    <p v-if="importInfo" style="white-space:pre-line">{{importInfo}}</p>
+    <details v-if="candidates.length">
+      <summary>本次导入 · 平台待核实 {{candidates.length}} 条（未计入安卓 / PC 统计）</summary>
+      <ol style="max-height:210px;overflow:auto"><li v-for="[url,title] in candidates" :key="url"><a :href="url" target="_blank" rel="noopener noreferrer">{{title}}</a></li></ol>
+    </details>
     <h3>采集范围与完整性</h3>
     <el-table :data="siteRows" size="small" stripe empty-text="等待首次排查">
       <el-table-column label="资讯来源" min-width="135">
@@ -86,6 +93,30 @@ const data=ref<any>({events:[],errors:[],sites:[]})
 const rows=computed(()=>data.value.events.filter((r:any)=>mode.value==='all'||r[mode.value]))
 const coverage=[['pkg','包名'],['icon','图标'],['play','Play 原文链接'],['official','官网'],['lookup','按包名查 Play']]
 const count=(field:string)=>rows.value.filter((r:any)=>r[field]).length
+const candidates=ref<[string,string][]>([])
+const files=ref<HTMLInputElement>(),importInfo=ref('')
+async function importPages(){
+  const selected=Array.from(files.value?.files||[])
+  if(!selected.length)return
+  running.value=true
+  const lines:string[]=[]
+  const pending=new Map<string,string>()
+  try{
+    for(const file of selected){
+      try{
+        if(file.size>4000000)throw Error('超过 4 MB')
+        const r=await fetch(store.apiBase+'/api/news/import',{method:'POST',headers:{'X-Hot':'1','Content-Type':'application/octet-stream'},body:file})
+        const v=await r.json()
+        if(!r.ok)throw Error(v.detail)
+        for(const [url,title] of Object.entries(v.candidates||{}))pending.set(url,String(title))
+        lines.push(v.site+' · 列表 '+v.count+' 条 · 安卓/PC 命中 '+v.hits+' 款 · 新入库 '+v.inserted+' 款')
+      }catch(e:any){lines.push(file.name+' · '+e.message)}
+    }
+    candidates.value=Array.from(pending)
+    importInfo.value=lines.join('\n')
+    await refresh()
+  }finally{running.value=false;if(files.value)files.value.value=''}
+}
 let timer:number|undefined
 let loading=false
 const siteRows=computed(()=>Object.entries(data.value.controls||{}).map(([site,state])=>({site,mode:'未排查',...data.value.sites.find((r:any)=>r.site===site),...(state as any)})))

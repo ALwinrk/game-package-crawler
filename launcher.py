@@ -1,4 +1,4 @@
-"""游戏包名爬虫系统 v4.4.7 — 桌面启动器 (快速启动/关闭).
+"""游戏包名爬虫系统 v4.4.8 — 桌面启动器 (快速启动/关闭).
 
 双击运行: 启动后端服务 → 打开浏览器 → 等待退出 → 清理.
 """
@@ -151,7 +151,7 @@ def main():
     # v3.0: 注册强制退出处理器
     _setup_exit_handler()
 
-    print(f"游戏包名爬虫系统 v4.4.7")
+    print(f"游戏包名爬虫系统 v4.4.8")
     print(f"启动服务: http://{host}:{port}")
     print(f"工作目录: {os.getcwd()}")
     print("-" * 50)
@@ -179,7 +179,7 @@ if __name__ == "__main__":
     if "--self-test" in sys.argv:
         from backend.main import app
         from backend.cron.update_tracker import _parse_apkcombo_html
-        assert app.version == "4.4.7"
+        assert app.version == "4.4.8"
         from backend.artwork import decode
         from PIL import Image
         import io
@@ -188,6 +188,22 @@ if __name__ == "__main__":
         assert Image.open(io.BytesIO(decode(sample.getvalue()))).size == (144, 144)
         assert (get_bundle_dir() / "frontend/dist/index.html").is_file()
         assert _parse_apkcombo_html('<a href="/zh/demo/org.demo.game/">Demo</a>')[0]["package_name"] == "org.demo.game"
+        from backend.news_feed import Renderer, GK
+        from backend.core.http_client import get_chromium_executable
+        from playwright.sync_api import sync_playwright
+        executable=get_chromium_executable()
+        if getattr(sys,"frozen",False):
+            assert executable and Path(executable).resolve().is_relative_to(get_bundle_dir().resolve())
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=executable,timeout=30000)
+            try:
+                page=browser.new_page(service_workers="block")
+                page.set_content('<main></main><script>document.querySelector("main").innerHTML=\'<a class="item" href="/1.html">Android Demo launches today</a>\'</script>')
+                from backend.news_feed import extract
+                assert len(extract(GK,page.content()))==1
+                print("NEWS_RENDER_OK")
+            finally:
+                browser.close()
         if "--check-combo" in sys.argv:
             import asyncio
             from backend.core.browser_manager import get_browser_manager
@@ -212,7 +228,7 @@ if __name__ == "__main__":
                 finally:
                     await manager.stop()
             asyncio.run(check_combo())
-        print("SELFTEST_OK_4.4.7")
+        print("SELFTEST_OK_4.4.8")
         sys.exit(0)
     try:
         main()

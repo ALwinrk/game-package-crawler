@@ -7,7 +7,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from bs4 import BeautifulSoup
 
-from backend import hot, hot_sync, artwork
+from backend import hot, hot_sync, artwork, hot_queue as queue
 from backend.config import get_settings
 from backend.cron.fixed import ZONE, claim, TIMES
 from backend.core import bridge
@@ -211,7 +211,7 @@ def next_jobs(manual=False):
         ]
 
 
-def record(rows, infos, states):
+def record(rows, infos, states, checkpoint="", source="remote"):
     now = int(time.time())
     icon = (
         get_connection()
@@ -222,6 +222,7 @@ def record(rows, infos, states):
         .fetchone()
     )
     with hot.db() as c:
+        confirmed=False
         for row in rows:
             i = row["id"]
             current = c.execute("SELECT * FROM games WHERE id=?", (i,)).fetchone()
@@ -235,6 +236,7 @@ def record(rows, infos, states):
             problem = ""
             if row["res"]:
                 region, state = states.get(i, ("", "未确认"))
+                confirmed |= state not in ("未确认","区服待核对")
                 if state == "可安装":
                     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
                     c.execute("UPDATE games SET launched=? WHERE id=?", (stamp, i))
@@ -243,12 +245,15 @@ def record(rows, infos, states):
                     problem = region + " " + state
             else:
                 valid = [hot.observe(c, i, s, v, vc) for s, v, vc in infos]
+                confirmed |= any(valid)
                 if not any(valid):
                     problem = "无有效版本，等待后续排查"
             c.execute(
                 """UPDATE games SET checked=?,due=?,problem=?,icon=coalesce(nullif(icon,''),?) WHERE id=?""",
                 (now, now + hot.interval(row), problem, icon[0] if icon else None, i),
             )
+        if checkpoint:
+            queue.mark(c,checkpoint,source if confirmed else "unknown")
 
 
 def local_versions(pkg):
@@ -315,51 +320,136 @@ def cooldown(until=0):
         return row[0] if row else 0
 
 
-async def batch(manual=False):
-    global running,message,last_start
-    if running or time.monotonic()-last_start<60 and last_start:
-        return "正在排查或距上轮不足一分钟"
-    running=True
-    count=0
+_task=None
+_command=""
+_changed=asyncio.Event()
+
+
+def recent(rows):
+    if any(x["res"] for x in rows):return []
+    start=datetime.now(ZONE).replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
+    return [("列表 "+s,v,vc) for s,v,vc in get_connection().execute(
+        """SELECT source,version_name,version_code FROM daily_updates
+           WHERE package_name=? AND fetched_at>=datetime(?,'unixepoch') ORDER BY fetched_at""",
+        (rows[0]["pkg"],int(start))) if v and hot.is_plausible_version(v)
+        and re.fullmatch(r"\d+(?:\.\d+){0,5}(?:[-+a-zA-Z][\w.-]*)?",v)
+        and not re.fullmatch(r"20\d{2}-\d{1,2}-\d{1,2}",v)]
+
+
+async def worker(auto):
+    global running,message,_changed
+    _changed=asyncio.Event()
+    attempts=0
+    final="interrupted"
+    message="任务中断，进度已保存"
     try:
-        if await asyncio.to_thread(cooldown)>time.time():
-            message="站点冷却中，已停止排查"
-            return message
-        if hot_sync.status["busy"]:
-            message="表格同步中，本轮跳过"
-            return message
+        while True:
+            if _command or (auto and not get_settings().hot_auto):
+                final="stopped" if _command=="stop" else "paused"
+                message="已停止" if final=="stopped" else "已暂停，可继续"
+                break
+            pkg,rows=await asyncio.to_thread(queue.next_item)
+            if not pkg:
+                final,message="done","本轮排查完成"
+                break
+            if not rows:
+                await asyncio.to_thread(queue.skip,pkg)
+                continue
+            if auto and attempts>=20:
+                final,message="waiting","本时段已处理 20 款，等待下个时段"
+                break
+            local=await asyncio.to_thread(recent,rows)
+            if local:
+                await asyncio.to_thread(record,rows,local,{},pkg,"local")
+            else:
+                wait=await asyncio.to_thread(queue.permission,auto,max(30,get_settings().detail_gap))
+                if wait<0:
+                    final,message="waiting","今日自动请求已达上限"
+                    break
+                if wait:
+                    message=f"间隔保护，约 {wait} 秒后继续"
+                    try:await asyncio.wait_for(_changed.wait(),min(wait,5))
+                    except asyncio.TimeoutError:pass
+                    continue
+                if _command:continue
+                message="正在排查 "+rows[0]["name"]
+                try:
+                    infos,states=await scan(rows)
+                except PermissionError:
+                    await asyncio.to_thread(cooldown,int(time.time())+max(60,get_settings().cooldown_minutes)*60)
+                    final,message="blocked","访问受限，已冷却并保留断点"
+                    break
+                await asyncio.to_thread(record,rows,infos,states,pkg,"remote")
+            attempts+=1
+    except asyncio.CancelledError:
+        message="服务退出，已保存断点"
+        raise
+    except Exception as exc:
+        message="读取异常 "+type(exc).__name__+"，已保留断点"
+    finally:
+        try:
+            if _command=="stop":final,message="stopped","已停止"
+            elif _command=="pause" and final not in ("done","blocked"):
+                final,message="paused","已暂停，可继续"
+            await asyncio.to_thread(queue.state,final,message)
+        finally:running=False
+
+
+async def start(mode,ids=None):
+    global running,message,last_start,_command,_task
+    if running:return "已有排查或图标补全任务"
+    if mode=="auto" and not get_settings().hot_auto:return "本轮排查 0 个包名"
+    running=True
+    launched=False
+    try:
+        if await asyncio.to_thread(cooldown)>time.time():return "站点冷却中，暂不能排查"
+        if hot_sync.status["busy"]:return "表格同步中，请稍后再试"
+        if mode!="resume":
+            await asyncio.to_thread(match_local)
+        note=await asyncio.to_thread(queue.prepare,mode,ids)
+        if note:return note
+        job=await asyncio.to_thread(queue.status)
+        _command=""
+        _changed.clear()
         last_start=time.monotonic()
-        await asyncio.to_thread(match_local)
-        seen=set()
-        for i in range(5):
-            if i:await asyncio.sleep(max(15,get_settings().detail_gap))
-            if not manual and not get_settings().hot_auto:break
-            if time.monotonic()-last_start>240:break
-            rows=await asyncio.to_thread(next_jobs,manual)
-            if not rows or rows[0]["pkg"] in seen:break
-            seen.add(rows[0]["pkg"])
-            message=f"正在排查第 {i+1} 个包名"
-            try:
-                values=await scan(rows)
-            except PermissionError:
-                await asyncio.to_thread(cooldown,int(time.time())+max(60,get_settings().cooldown_minutes)*60)
-                message="访问受限，已停查并冷却至少 60 分钟"
-                return message
-            except Exception:
-                message="读取异常，本轮停止"
-                return message
-            await asyncio.to_thread(record,rows,*values)
-            count+=1
-        message=f"本轮排查 {count} 个包名"
+        message="任务已启动"
+        _task=asyncio.create_task(worker(job["mode"]=="auto"))
+        launched=True
         return message
     finally:
-        running=False
+        if not launched:running=False
+
+
+async def batch(manual=False):
+    note=await start("all" if manual else "auto")
+    if note=="任务已启动":
+        await _task
+        return message
+    return note
+
+
+@router.post("/schedule/job")
+async def job(action:str,ids:list[int]):
+    global _command
+    if action in ("all","page","resume"):
+        if action=="resume" and not get_settings().hot_auto and (await asyncio.to_thread(queue.status)).get("mode")=="auto":
+            return {"message":"请先开启自动排查，或停止旧任务后手动排查"}
+        return {"message":await start(action,ids)}
+    if action not in ("pause","stop"):raise HTTPException(400)
+    if running:
+        if not _task or _task.done():return {"message":"其他任务执行中"}
+        _command=action
+        _changed.set()
+        return {"message":"当前请求结束后生效"}
+    if (await asyncio.to_thread(queue.status)).get("state") in queue.OPEN:
+        await asyncio.to_thread(queue.state,"stopped" if action=="stop" else "paused","已停止" if action=="stop" else "已暂停")
+    return {"message":"任务状态已更新"}
 
 
 @router.get("/schedule")
 def schedule():
     cfg=get_settings()
-    return dict(hot=cfg.hot_auto,lists=cfg.auto_collect,running=running,message=message,times=TIMES)
+    return dict(job=queue.status(),hot=cfg.hot_auto,lists=cfg.auto_collect,running=running,message=message,times=TIMES)
 
 
 @router.post("/schedule/control")
@@ -373,7 +463,7 @@ async def toggle(group:str,enabled:bool):
 
 @router.post("/schedule/check")
 async def check():
-    return {"message":await batch(True)}
+    return {"message":await start("all")}
 
 
 async def monitor():
@@ -388,7 +478,7 @@ async def monitor():
                     for _ in range(30):
                         if not hot_sync.status["busy"] or not get_settings().hot_auto:break
                         await asyncio.sleep(2)
-                if get_settings().hot_auto:await batch()
+                if get_settings().hot_auto:await start("auto")
             if bridge.session:
                 info=await asyncio.to_thread(status)
                 key=(bridge.session,info["seq"],info["pending"])

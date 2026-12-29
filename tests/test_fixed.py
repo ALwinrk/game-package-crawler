@@ -21,7 +21,11 @@ async def test_pause_and_block(tmp_path,monkeypatch):
     monkeypatch.setattr(hot_api,'last_start',0)
     monkeypatch.setattr(hot_api.get_settings(),'hot_auto',False)
     monkeypatch.setattr(hot_api,'match_local',lambda:None)
-    monkeypatch.setattr(hot_api,'next_jobs',lambda m:[dict(pkg='demo.test')])
+    hot.init()
+    hot_api.queue.init()
+    with hot.db() as c:
+        c.execute("INSERT INTO games(k,name,pkg,res,low) VALUES('demo','Demo','demo.test',1,0)")
+    monkeypatch.setattr(hot_api,'recent',lambda rows:[])
     async def blocked(rows):raise PermissionError
     monkeypatch.setattr(hot_api,'scan',blocked)
     assert '0 个' in await hot_api.batch()
@@ -29,3 +33,64 @@ async def test_pause_and_block(tmp_path,monkeypatch):
     assert '受限' in await hot_api.batch(True)
     hot_api.last_start=0
     assert '冷却中' in await hot_api.batch(True)
+
+
+def test_queue_restart_and_filters(tmp_path,monkeypatch):
+    from backend import hot_queue as q
+    monkeypatch.setattr(hot,'DB',tmp_path/'queue.db')
+    hot.init()
+    q.init()
+    with hot.db() as c:
+        c.executemany("INSERT INTO games(k,name,pkg,res,low,paused,launched) VALUES(?,?,?,?,?,?,?)",
+            [(str(i),str(i),f"com.g{i}",int(i==6),0,0,"") for i in range(30)]+
+            [("alias","alias","COM.G0",0,0,0,""),("x","x","com.x",0,0,1,""),
+             ("unknown","unknown","",0,0,0,""),("old","old","com.old",1,0,0,"yes")])
+    assert not q.prepare("all")
+    assert q.status()["total"]==30
+    assert q.next_item()[0]=="com.g6"
+    q.skip("com.g6")
+    q.init()
+    assert q.status()["state"]=="interrupted"
+    assert not q.prepare("resume")
+    assert q.status()["remaining"]==29 and q.next_item()[0]!="com.g6"
+    q.state("stopped","")
+    assert not q.prepare("page",[1,2,31])
+    assert q.status()["total"]==2
+    assert q.permission(True,30)==0 and q.permission(True,30)>0
+
+
+@pytest.mark.asyncio
+async def test_queue_batches_448(tmp_path,monkeypatch):
+    from backend import hot_queue as q
+    import asyncio
+    monkeypatch.setattr(hot,'DB',tmp_path/'queue.db')
+    hot.init()
+    q.init()
+    with hot.db() as c:
+        c.executemany("INSERT INTO games(k,name,pkg,res,low) VALUES(?,?,?,0,0)",
+                      [(str(i),str(i),f"app.g{i}") for i in range(43)])
+    monkeypatch.setattr(hot_api.get_settings(),"hot_auto",True)
+    monkeypatch.setattr(hot_api,"match_local",lambda:None)
+    monkeypatch.setattr(hot_api,"recent",lambda rows:[("local","1.2","")])
+    def record(rows,infos,states,pkg,source):
+        with hot.db() as c:q.mark(c,pkg,source)
+    monkeypatch.setattr(hot_api,"record",record)
+    for left in (23,3,0):
+        await hot_api.batch()
+        assert q.status()["remaining"]==left
+    assert q.status()["state"]=="done" and q.status()["cached"]==43
+    event=asyncio.Event()
+    async def mock_scan(rows):
+        await event.wait()
+        return [],{}
+    monkeypatch.setattr(hot_api,"recent",lambda rows:[])
+    monkeypatch.setattr(hot_api,"scan",mock_scan)
+    monkeypatch.setattr(q,"permission",lambda *args:0)
+    assert await hot_api.start("all")=="任务已启动"
+    await hot_api.job("pause",[])
+    event.set()
+    await hot_api._task
+    assert q.status()["state"]=="paused"
+    await hot_api.start("resume")
+    await hot_api._task
+    assert q.status()["remaining"]==0

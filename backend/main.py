@@ -82,7 +82,7 @@ async def lifespan(app: FastAPI):
     )
     logger = get_logger()
     logger.info("=" * 60)
-    logger.info("游戏包名爬虫系统 v4.4.7 启动中...")
+    logger.info("游戏包名爬虫系统 v4.4.8 启动中...")
     logger.info("=" * 60)
 
     # 数据库 (同步, 极快)
@@ -145,8 +145,10 @@ async def lifespan(app: FastAPI):
     logger.info("服务就绪 — 前端可访问 http://127.0.0.1:8000")
 
     await asyncio.to_thread(hot.init)
+    await asyncio.to_thread(hot_api.queue.init)
     monitors = [asyncio.create_task(fn()) for fn in (hot_sync.sync_loop,hot_api.monitor,news.monitor)]
     yield
+    if hot_api._task:monitors.append(hot_api._task)
     for task in monitors:
         task.cancel()
     await asyncio.gather(*monitors,return_exceptions=True)
@@ -172,7 +174,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="游戏包名爬虫系统",
     description="Android APK 版本排查工具 — 后端 API",
-    version="4.4.7",
+    version="4.4.8",
     lifespan=lifespan,
 )
 

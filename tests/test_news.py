@@ -343,3 +343,17 @@ async def test_local_art_446(db,monkeypatch):
         c.executemany("INSERT INTO games(name,k,pkg,paused) VALUES(?,?,?,?)",[(str(i),str(i),f"test.a{i}",int(i==1)) for i in range(1,9)])
     rows=hot_api.fill_targets(list(range(1,9)))
     assert len(rows)==5 and all(not r["paused"] for r in rows)
+
+
+def test_four_html_448():
+    pages=[
+        ("www.gamekee.com/news",'<a class="item" href="/100.html"><div class="title">《月亮》Android 首测开启</div></a>'),
+        ("news.gamebase.com.tw/news/newslist?type=mobile&page=1",'<div class="newsListWords"><a href="/news/detail/100">《月亮》Android 正式推出</a><a class="intro" href="/news/detail/100">another title</a></div>'),
+        ("gnn.gamer.com.tw/?k=4",'<div class="GN-lbox2F"><a href="/detail.php?sn=12">《月亮》Android 預約開跑</a></div>'),
+        ("www.gematsu.com/platforms/mobile/page/1",'<main><article><h2><a href="/2026/12/moon">Moon launches today for Android</a></h2></article></main><aside><a href="/2026/12/skip">Skip launches today</a></aside>')]
+    for addr,body in pages:
+        site,articles,events=feed.offline("<!-- saved from url=(0030)https://"+addr+" -->"+body)
+        assert len(articles)==1 and len(events)==1
+    assert news.classify("Bringer ‘Mobile Tech Alpha’ for Android set for January 2027")==("Bringer","测试")
+    with pytest.raises(ValueError):
+        feed.offline("<!-- saved from url=(0030)https://invalid.example/news -->")

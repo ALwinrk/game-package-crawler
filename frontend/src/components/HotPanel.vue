@@ -27,7 +27,7 @@
         </template>
       </div>
     </el-dialog>
-    <FixedSchedule group="hot" />
+    <FixedSchedule group="hot" :ids="items.map(r=>r.id)" />
     <div class="bar" style="flex-wrap:wrap">
       <strong>本页图标</strong>
       <span>已缓存 {{items.filter(r=>r.cached).length}} · 已显示 {{loaded.size}} · 加载失败 {{failed.size}} · 无地址 {{items.filter(r=>!r.cached&&!r.icon&&r.pkg).length}} · 待匹配包名 {{items.filter(r=>!r.pkg).length}}</span>

@@ -5,11 +5,11 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, asdict
-from urllib.parse import urljoin, urlsplit, urldefrag
+from urllib.parse import parse_qs, urljoin, urlsplit, urldefrag
 from concurrent.futures import ThreadPoolExecutor
 import aiohttp
 from bs4 import BeautifulSoup
-from backend import hot
+from backend import hot, news_html
 from backend.news import SITES, classify
 from backend.core.network import proxy_for, browser_proxy
 from backend.core.http_client import get_chromium_executable
@@ -18,16 +18,16 @@ PG, GK, GB, GNN, GM = SITES
 FEEDS = {
     PG: ("/news/?page={}", "a:has(h2)", 100),
     GK: ("/news", 'a.item[href*=".html"],a.news-item', 60),
-    GB: ("/news/newslist?type=mobile&page={}", 'a[href*="/news/detail/"]', 60),
+    GB: ("/news/newslist?type=mobile&page={}", '.newsListWords a[href*="/news/detail/"]:not(.intro)', 60),
     GNN: (
         "/?k=4",
         '.GN-lbox2D a[href*="detail.php"],.GN-lbox2F a[href*="detail.php"]',
         100,
     ),
-    GM: ("/platforms/mobile", 'a[href*="gematsu.com/20"]', 60),
+    GM: ("/platforms/mobile/page/{}", 'main article h2 a[href],main article h3 a[href]', 45),
 }
 MOBILE = r"(?<![A-Za-z])PC(?![A-Za-z])|Steam|Windows|電腦版|电脑版|Android|\biOS\b|mobile|手機|手遊|手游|安卓|雙平台|App Store|Google Play"
-DETAIL = r"专访|專訪|新游|新遊|新作|首曝|亮相|推出|上[線线]|測試|测试|預約|预约|launch|release|coming|brings|sees|arrives|debuts|available|out now|announced|pre-reg|beta|interview"
+DETAIL = r"CBT|OBT|tech alpha|首测|首測|招募|正式公開|正式公开|专访|專訪|新游|新遊|新作|首曝|亮相|推出|上[線线]|測試|测试|預約|预约|launch|release|coming|brings|sees|arrives|debuts|available|out now|announced|pre-reg|beta|interview"
 IGNORE = r"週年|周年|更新|聯動|联动|活動|活动|賽季|赛季|collab|\bupdate\b|shutdown|shutting down|DLC|expansion"
 REGIONS = {
     "港澳台": "港澳台|台港澳|臺港澳|台服|台灣|臺灣|Taiwan",
@@ -90,6 +90,8 @@ class Article:
 
 
 def extract(site, html, section=True):
+    if site!=PG:
+        return [Article(*r) for r in news_html.parse(SITES[site],html)]
     soup = BeautifulSoup(html, "lxml")
     host = SITES[site]
     out = {}
@@ -205,13 +207,20 @@ class Renderer:
     def read(self, site, url, history, stats):
         from playwright.sync_api import sync_playwright
 
+        stats["stage"]="启动 Chromium"
+        if self.browser and not self.browser.is_connected():
+            self.browser=None
         if not self.browser:
             if not self.pw:
                 self.pw = sync_playwright().start()
             self.browser = self.pw.chromium.launch(
                 executable_path=get_chromium_executable(), timeout=20000
             )
-        page = self.browser.new_page(proxy=browser_proxy(url), service_workers="block")
+        stats["stage"]="创建页面"
+        options={"service_workers":"block"}
+        proxy=browser_proxy(url)
+        if proxy:options["proxy"]=proxy
+        page = self.browser.new_page(**options)
         try:
             page.route(
                 "**/*",
@@ -221,12 +230,22 @@ class Renderer:
                     else route.continue_()
                 ),
             )
+            stats["stage"]="加载页面"
             response=page.goto(url, wait_until="commit", timeout=18000)
             if response and response.status in (401,403,429):
                 raise ValueError(f"HTTP {response.status}")
             _, sel, cap = FEEDS[site]
+            stats["stage"]="等待列表"
             links = page.locator(sel)
             links.nth(4).wait_for(state="attached", timeout=35000)
+            if site==GB:
+                number=parse_qs(urlsplit(url).query).get("page",["1"])[0]
+                current=page.locator(".pagination .is_acted")
+                if current.count() and current.first.inner_text().strip()!=number:
+                    old=links.first.get_attribute("href")
+                    stats["stage"]="动态翻页"
+                    page.locator(".pagination .page-item").filter(has_text=re.compile("^"+re.escape(number)+"$")).first.click(timeout=5000)
+                    page.wait_for_function("([sel,old])=>{const a=document.querySelector(sel);return !!a && a.getAttribute('href')!==old}",arg=[sel,old],timeout=10000)
             for step in range(3):
                 rows = extract(site, page.content())
                 if (
@@ -284,7 +303,11 @@ def issue(e):
         cause=e.os_error
         if isinstance(cause,socket.gaierror):return f"DNS 解析失败 ({cause.errno})"
         return f"连接失败 {type(cause).__name__} ({cause.errno})"
+    if type(e).__name__=="TimeoutError":return "等待超时 TimeoutError"
     if isinstance(e,asyncio.TimeoutError):return "连接超时 TimeoutError"
+    if "Executable doesn't exist" in str(e):return "浏览器文件缺失"
+    if "Target page, context or browser has been closed" in str(e):return "浏览器异常退出"
+    if "proxy" in str(e).lower():return "代理配置或连接异常"
     code=re.search(r"net::ERR_[A-Z_]+",str(e))
     if code:return code.group()
 
@@ -354,8 +377,6 @@ async def scan(selected=None):
                         url = root + path.format(i)
                         if site == PG and i == 1:
                             url = root + "/news/"
-                        if site == GM and i > 1:
-                            url += f"/page/{i}"
                         rows = []
                         reason = ""
                         try:
@@ -367,6 +388,8 @@ async def scan(selected=None):
                         if stopped:
                             issues.append(f"第{i}页 {reason}")
                             break
+                        if site==GB and rows and all(a.url in found for a in rows):
+                            rows=[]
                         if len(rows) < 5 or (
                             site in (GNN, GK)
                             and len(rows) < cap
@@ -381,7 +404,7 @@ async def scan(selected=None):
                                     rows = extra
                             except Exception as exc:
                                 stop_on(exc)
-                                issues.append(f"第{i}页 {reason} 渲染{issue(exc)}")
+                                issues.append(f"第{i}页 {reason or '静态列表不足'} · {stats.get('stage','渲染')} · {issue(exc)}")
                         if len(rows) < 5:
                             issues.append(f"第{i}页仅{len(rows)}条")
                         if not rows:
@@ -407,7 +430,7 @@ async def scan(selected=None):
                             stats["stop"] = "页数上限"
                             break
                     if (
-                        not stopped and site in (GM, PG)
+                        not stopped and site == PG
                         and len(found) < cap
                         and stats["stop"] != "命中历史"
                     ):
@@ -502,17 +525,7 @@ async def scan(selected=None):
                         ):
                             continue
                         context = a.summary + " " + body + (" Android" if pkg else "")
-                        if not a.mobile:
-                            if not re.search(MOBILE, a.title+" "+context, re.I):
-                                continue
-
-                        info = classify(a.title, context)
-                        if info and not re.search(IGNORE, a.title, re.I):
-                            for platform, region in scopes(a.title, context):
-                                if platform=="iOS":continue
-                                events.append(
-                                    (*info, a.title[:300], a.url, platform, region,pkg)
-                                )
+                        events.extend(detect(a,context,pkg))
                 except Exception as exc:
                     issues.append(issue(exc))
                 if not stats["pages"]:
@@ -531,3 +544,19 @@ async def scan(selected=None):
             finally:
                 await loop.run_in_executor(worker, renderer.close)
     return report
+
+def detect(a,context,pkg=""):
+    if not a.mobile and not re.search(MOBILE,a.title+" "+context,re.I):return []
+    info=classify(a.title,context)
+    if not info or re.search(IGNORE,a.title,re.I):return []
+    return [(*info,a.title[:300],a.url,platform,region,pkg)
+            for platform,region in scopes(a.title,context) if platform!="iOS"]
+
+
+def offline(text):
+    host=news_html.identify(text)
+    site=next(s for s,h in SITES.items() if h==host)
+    articles=extract(site,text)
+    if not articles:raise ValueError("未找到资讯列表")
+    events=[e for a in articles for e in detect(a,a.summary)]
+    return site,articles,events
