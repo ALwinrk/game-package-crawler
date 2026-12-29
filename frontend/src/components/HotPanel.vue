@@ -10,6 +10,12 @@
       <el-button type="primary" :loading="meta.sync?.busy" @click="sync('')">重扫近 30 天</el-button>
     </header>
     <FixedSchedule group="hot" />
+    <div class="bar" style="flex-wrap:wrap">
+      <strong>本页图标</strong>
+      <span>已缓存 {{items.filter(r=>r.cached).length}} · 已显示 {{loaded.size}} · 加载失败 {{failed.size}} · 无地址 {{items.filter(r=>!r.cached&&!r.icon&&r.pkg).length}} · 待匹配包名 {{items.filter(r=>!r.pkg).length}}</span>
+      <el-button :loading="filling" type="primary" plain @click="fill">一键补全图标</el-button>
+      <small>每批最多 5 款，跳过暂停和冷却中的游戏。缓存数量在刷新列表时更新。</small>
+    </div>
     <el-alert v-if="meta.sync?.failed?.length" type="warning" :closable="false"
       :title="'读取失败 '+meta.sync.failed.length+' 张 · '+meta.sync.failed.slice(0,6).join('、')" />
     <div class="bar">
@@ -37,7 +43,8 @@
       <el-table-column label="游戏 / 包名" min-width="260">
         <template #default="{row:r}">
           <div class="identity">
-            <el-avatar :key="r.icon || r.id" shape="square" :size="48" :src="r.icon||undefined">{{r.name.slice(0,1)}}</el-avatar>
+            <img v-if="r.pkg && (r.cached||r.icon) && !failed.has(r.id)" :key="r.pkg+epoch" width="48" height="48" style="border-radius:9px;object-fit:cover" loading="lazy" decoding="async" referrerpolicy="no-referrer" :src="'/api/artwork/'+encodeURIComponent(r.pkg.trim())" @load="loaded.add(r.id)" @error="failed.add(r.id)">
+            <el-avatar v-else shape="square" :size="48" :title="r.icon_error || (!r.pkg?'待匹配包名':failed.has(r.id)?'图片加载失败':'待补全')">{{r.name.slice(0,1)}}</el-avatar>
             <div><strong>{{r.name}}</strong><br><small>{{r.pkg||'待匹配'}}</small></div>
           </div>
         </template>
@@ -77,6 +84,18 @@ const store=useAppStore(),emit=defineEmits(['count'])
 const filters={'':'全部记录',pending:'待处理',active:'热游监控',reserve:'预约监控',live:'已可安装',match:'待匹配',paused:'已暂停'}
 const mode=ref(''),q=ref(''),page=ref(1),total=ref(0),items=ref<any[]>([]),meta=ref<any>({})
 const settings=ref(false),url=ref('')
+const loaded=ref(new Set<number>()),failed=ref(new Set<number>()),filling=ref(false)
+let epoch=0
+async function fill(){
+  if(filling.value)return
+  filling.value=true
+  try{
+    const result=await api('/icons/fill',items.value.filter(r=>r.pkg&&!r.cached&&!loaded.value.has(r.id)).map(r=>r.id))
+    ElMessage.info(result.message)
+    await load()
+  }catch(e:any){ElMessage.warning(e.message)}
+  finally{filling.value=false}
+}
 let polling:number, debounce:number, token=0, last=-1
 async function api(path='',data?:any){
   const r=await fetch(store.apiBase+'/api/hot'+path,{headers:{'X-Hot':'1','Content-Type':'application/json'},method:data?'POST':'GET',body:JSON.stringify(data)})
@@ -88,7 +107,7 @@ async function load(){
   const id=++token
   try{
     const v=await api('?'+new URLSearchParams({mode:mode.value,q:q.value,page:String(page.value)}))
-    if(id===token){items.value=v.items||[];total.value=v.total||0;meta.value=v}
+    if(id===token){epoch++;failed.value.clear();loaded.value.clear();items.value=v.items||[];total.value=v.total||0;meta.value=v}
   }catch{ElMessage.warning('热游列表暂不可用')}
 }
 function first(){page.value=1;load()}

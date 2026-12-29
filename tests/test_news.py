@@ -289,3 +289,57 @@ def test_local_match_445(db,monkeypatch):
     assert not items["Twin"]["pkg"] and not items["Runner 3"]["pkg"]
     assert not feed.detail_data('<article><a href="https://x.com/demo">官网</a></article>')[3]
     assert feed.detail_data('<article><a href="https://example.org">Official Homepage</a></article>')[3]
+
+
+@pytest.mark.asyncio
+async def test_news_isolation_446(db,monkeypatch):
+    import socket
+    import aiohttp
+    calls=[]
+    def render(*args):
+        pytest.fail("connection errors must not trigger rendering")
+    async def fetch(client,url):
+        calls.append(url)
+        if "gematsu" in url:raise ValueError("HTTP 403")
+        raise aiohttp.ClientConnectorError(None,socket.gaierror(-2,"DNS"))
+    monkeypatch.setattr(feed,"get",fetch)
+    monkeypatch.setattr(feed.Renderer,"read",render)
+    result=await feed.scan([feed.GM,feed.GNN])
+    assert len(calls)==2 and "DNS" in result[feed.GNN][3]
+    now=datetime.now(news.ZONE)
+    news.save(result,now,"")
+    assert feed.GM not in news.enabled("") and feed.GNN in news.enabled("")
+    with hot.db() as c:
+        assert c.execute("SELECT until FROM news_guard WHERE site=?",(feed.GM,)).fetchone()[0]==int(now.timestamp())+21600
+    news.save({feed.GM:result[feed.GM]},now,"")
+    with hot.db() as c:
+        assert c.execute("SELECT until FROM news_guard WHERE site=?",(feed.GM,)).fetchone()[0]==int(now.timestamp())+86400
+    news.pause(feed.GNN,True)
+    assert not news.enabled(feed.GNN)
+    news.pause(feed.GNN,False)
+    assert news.enabled(feed.GNN)==[feed.GNN]
+
+
+@pytest.mark.asyncio
+async def test_local_art_446(db,monkeypatch):
+    from backend import artwork,hot_api
+    from PIL import Image
+    import io
+    raw=io.BytesIO()
+    Image.new("RGB",(512,512)).save(raw,"PNG")
+    data=artwork.decode(raw.getvalue())
+    assert Image.open(io.BytesIO(data)).size==(144,144)
+    assert not artwork.allowed("https://apkvision.org.evil.test/x")
+    calls=[]
+    async def fake(url):
+        calls.append(url)
+        return data
+    monkeypatch.setattr(artwork,"sources",lambda pkg:["https://apkvision.org/demo.png"])
+    monkeypatch.setattr(artwork,"fetch_image",fake)
+    monkeypatch.setattr(artwork.get_settings(),"icon_cache_mb",5)
+    assert await asyncio.gather(artwork.load("a.Demo"),artwork.load("a.demo"))==[data,data]
+    assert len(calls)==1
+    with hot.db() as c:
+        c.executemany("INSERT INTO games(name,k,pkg,paused) VALUES(?,?,?,?)",[(str(i),str(i),f"test.a{i}",int(i==1)) for i in range(1,9)])
+    rows=hot_api.fill_targets(list(range(1,9)))
+    assert len(rows)==5 and all(not r["paused"] for r in rows)

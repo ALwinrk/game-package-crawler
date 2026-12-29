@@ -7,7 +7,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from bs4 import BeautifulSoup
 
-from backend import hot, hot_sync
+from backend import hot, hot_sync, artwork
 from backend.config import get_settings
 from backend.cron.fixed import ZONE, claim, TIMES
 from backend.core import bridge
@@ -69,14 +69,16 @@ def listing(q: str = "", mode: str = "", page: int = 1):
         pkgs=[r["pkg"].strip().lower() for r in rows if r["pkg"]]
         if pkgs and get_connection().execute("SELECT 1 FROM sqlite_master WHERE name='daily_updates'").fetchone():
             marks=','.join('?' for _ in pkgs)
-            for pkg,icon in get_connection().execute(f"""SELECT lower(package_name),icon_url FROM daily_updates
-                WHERE lower(package_name) IN ({marks}) AND icon_url LIKE 'https://%' ORDER BY fetched_at DESC""",pkgs):
+            for pkg,icon in get_connection().execute(f"""SELECT lower(trim(package_name)),icon_url FROM daily_updates
+                WHERE lower(trim(package_name)) IN ({marks}) AND icon_url LIKE 'https://%' ORDER BY fetched_at DESC""",pkgs):
                 icons.setdefault(pkg,icon)
         for r in rows:
             v=dict(r)
             peers=members(c,r)
             ids=[x["id"] for x in peers]
             v["icon"]=next((x["icon"] for x in peers if x["icon"]),None) or icons.get(r["pkg"].strip().lower(),"")
+            v["cached"]=bool(r["pkg"] and get_settings().icon_cache_mb and artwork.path(r["pkg"]).is_file())
+            v["icon_error"]=artwork.failure(artwork.path(r["pkg"])) if r["pkg"] and not v["cached"] else ""
             marks=','.join('?' for _ in ids)
             v["versions"]=[dict(x) for x in c.execute(f"SELECT * FROM versions WHERE id IN ({marks})",ids)]
             v["events"]=[dict(x) for x in c.execute(f"SELECT * FROM alerts WHERE id IN ({marks}) ORDER BY seq DESC LIMIT 10",ids)]
@@ -255,6 +257,11 @@ def local_versions(pkg):
         ORDER BY fetched_at ASC""",(pkg,))]
 
 
+def save_parsed_icon(pkg,url):
+    with hot.db() as c:
+        c.execute("UPDATE games SET icon=? WHERE pkg=?",(url,pkg))
+
+
 def store_icon(pkg,html):
     soup=BeautifulSoup(html,"html.parser")
     for el in soup.select('meta[property="og:image"], img[itemprop="image"], img[alt="Icon image"]'):
@@ -287,6 +294,8 @@ async def scan(rows):
         if any(not r["res"] for r in rows):
             try:
                 data=await asyncio.to_thread(parse_dom,dom=html,app_id=pkg,url=url)
+                if data.get("icon") and artwork.allowed(data["icon"]):
+                    await asyncio.to_thread(save_parsed_icon,pkg,data["icon"])
                 if data.get("version"):infos.append(("Google Play",data["version"],""))
             except Exception:pass
     return infos,states
@@ -389,3 +398,63 @@ async def monitor():
             from loguru import logger
             logger.warning("热游检测异常 {}",type(exc).__name__)
         await asyncio.sleep(10)
+
+
+def fill_targets(ids):
+    with hot.db() as c:
+        result={}
+        for i in ids[:50]:
+            row=c.execute("SELECT * FROM games WHERE id=? AND paused=0",(i,)).fetchone()
+            if not row:continue
+            pkg=(row["pkg"] or "").strip()
+            p=artwork.path(pkg)
+            if not hot.PKG.fullmatch(pkg) or p.is_file() or p.with_suffix(".attempt").exists() and time.time()-p.with_suffix(".attempt").stat().st_mtime<21600:continue
+            result.setdefault(pkg.lower(),dict(row))
+            if len(result)==5:break
+        return list(result.values())
+
+
+@router.post("/icons/fill")
+async def fill_icons(ids:list[int]):
+    global running,last_start,message
+    if running or (last_start and time.monotonic()-last_start<60):
+        raise HTTPException(409,"正在排查或距上轮不足一分钟")
+    if not get_settings().icon_cache_mb:
+        raise HTTPException(409,"请先开启图标缓存")
+    running=True
+    saved=details=0
+    reason=""
+    try:
+        rows=await asyncio.to_thread(fill_targets,ids)
+        if rows:last_start=time.monotonic()
+        for row in rows:
+            pkg=row["pkg"].strip()
+            message=f"图标补全中 · 已缓存 {saved} 款"
+            if await artwork.load(pkg):
+                saved+=1
+                continue
+            if await asyncio.to_thread(cooldown)>time.time():
+                reason="商店冷却中"
+                break
+            if details:await asyncio.sleep(max(15,get_settings().detail_gap))
+            marker=artwork.path(pkg).with_suffix(".attempt")
+            marker.parent.mkdir(parents=True,exist_ok=True)
+            marker.touch()
+            details+=1
+            try:
+                await scan([dict(row,pkg=pkg)])
+            except PermissionError:
+                await asyncio.to_thread(cooldown,int(time.time())+max(360,get_settings().cooldown_minutes)*60)
+                reason="商店受限，停止并冷却"
+                break
+            except Exception:
+                reason="商店连接异常，已停止"
+                break
+            if await artwork.load(pkg,manual=True):
+                saved+=1
+            else:
+                await asyncio.to_thread(artwork.remember,artwork.path(pkg),"未取得有效图片，6 小时后可重试")
+        message=f"本批缓存 {saved} 款 · 商店请求 {details} 次 "+(reason or ("" if rows else "没有可补全的包名"))
+        return {"message":message}
+    finally:
+        running=False

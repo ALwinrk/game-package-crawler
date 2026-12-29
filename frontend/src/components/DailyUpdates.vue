@@ -239,6 +239,11 @@ function iconFor(row:Entry){
     if(!raw||!/^https?:\/\//i.test(raw))continue
     try{
       const url=new URL(raw)
+      if(row.package_name && /(^|\.)(apkcombo\.com|apkvision\.org|winudf\.com|apkpure\.net|apkpure\.com|googleusercontent\.com|ggpht\.com)$/i.test(url.hostname)){
+        const local=new URL('/api/artwork/'+encodeURIComponent(row.package_name.trim()),location.origin).href
+        if(!failedIcons.has(local))return local
+        continue
+      }
       if(!failedIcons.has(url.href))return url.href
     }catch{continue}
   }

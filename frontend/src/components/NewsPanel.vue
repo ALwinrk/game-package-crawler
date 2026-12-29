@@ -2,12 +2,20 @@
   <section class="news">
     <header>
       <div><h2>手游资讯监控</h2>北京时间 09、11、13、15、17 点 · 各站首次成功读取只建立基线</div>
-      <el-button type="primary" :loading="running || data.busy" @click="run">立即排查</el-button>
+      <el-button type="primary" :loading="running || data.busy" @click="run()">立即排查</el-button>
     </header>
     <h3>采集范围与完整性</h3>
-    <el-table :data="data.sites" size="small" stripe empty-text="等待首次排查">
+    <el-table :data="siteRows" size="small" stripe empty-text="等待首次排查">
       <el-table-column label="资讯来源" min-width="135">
         <template #default="{row}"><b>{{row.site}}</b><br>{{row.mode}}</template>
+      </el-table-column>
+      <el-table-column label="站点控制 · 北京时间" min-width="210">
+        <template #default="{row}">
+          <div>{{row.paused?'已暂停':row.until?'冷却至 '+row.until:'按计划运行'}} {{row.route}}</div>
+          <div>最近取得列表 {{row.last_ok||'暂无'}}</div>
+          <el-button size="small" :disabled="running||data.busy" @click="pause(row)">{{row.paused?'恢复':'暂停'}}</el-button>
+          <el-button size="small" :disabled="running||data.busy||row.paused||!!row.until" @click="run(row.site)">单站排查</el-button>
+        </template>
       </el-table-column>
       <el-table-column label="覆盖情况" min-width="175">
         <template #default="{row}">
@@ -43,7 +51,7 @@
         <el-table-column prop="stamp" label="发现时间" width="150"/>
         <el-table-column label="游戏 / 原文" min-width="260">
           <template #default="{row}"><div class="game">
-            <el-avatar :key="row.icon || row.id" shape="square" :size="48" :src="row.icon||undefined">{{row.name.slice(0,1)}}</el-avatar>
+            <el-avatar :key="row.pkg || row.id" shape="square" :size="48" :src="row.pkg && (row.cached||row.icon)?'/api/artwork/'+encodeURIComponent(row.pkg):undefined">{{row.name.slice(0,1)}}</el-avatar>
             <div><b>{{row.name}}　{{row.platform}}</b><br>
             <a :href="row.url" target="_blank" rel="noopener noreferrer">{{row.title}}</a></div></div>
           </template>
@@ -80,8 +88,18 @@ const coverage=[['pkg','包名'],['icon','图标'],['play','Play 原文链接'],
 const count=(field:string)=>rows.value.filter((r:any)=>r[field]).length
 let timer:number|undefined
 let loading=false
-async function request(run=false){
-  const r=await fetch(store.apiBase+'/api/news'+(run?'/run':''),{method:run?'POST':'GET',headers:{'X-Hot':'1'}})
+const siteRows=computed(()=>Object.entries(data.value.controls||{}).map(([site,state])=>({site,mode:'未排查',...data.value.sites.find((r:any)=>r.site===site),...(state as any)})))
+async function pause(row:any){
+  running.value=true
+  try{
+    const r=await fetch(store.apiBase+'/api/news/pause?site='+encodeURIComponent(row.site)+'&paused='+!row.paused,{method:'POST',headers:{'X-Hot':'1'}})
+    if(!(await r.json()).ok)throw Error()
+    await refresh()
+  }catch{failure.value='状态修改失败，请在排查结束后重试'}
+  finally{running.value=false}
+}
+async function request(run=false,site=''){
+  const r=await fetch(store.apiBase+'/api/news'+(run?'/run?site='+encodeURIComponent(site):''),{method:run?'POST':'GET',headers:{'X-Hot':'1'}})
   if(!r.ok)throw Error(String(r.status))
   return r.json()
 }
@@ -92,9 +110,9 @@ async function refresh(){
   catch{failure.value='暂时无法读取资讯记录'}
   finally{loading=false}
 }
-async function run(){
+async function run(site=''){
   running.value=true
-  try{await request(true);await refresh()}
+  try{const result=await request(true,site);await refresh();if(!result.started)failure.value='站点处于暂停、冷却或排查中'}
   catch{failure.value='排查请求失败，请检查服务日志'}
   finally{running.value=false}
 }

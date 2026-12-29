@@ -141,15 +141,16 @@ def classify(title, summary=""):
     return name, state
 
 
-async def collect():
+async def collect(selected=None):
     from backend.news_feed import scan
 
-    return await scan()
+    return await scan(selected)
 
 
 def init():
     with hot.db() as c:
         c.executescript("""
+  CREATE TABLE IF NOT EXISTS news_guard(site TEXT PRIMARY KEY,paused INTEGER DEFAULT 0,strikes INTEGER DEFAULT 0,until INTEGER DEFAULT 0);
   CREATE TABLE IF NOT EXISTS news_runs(id INTEGER PRIMARY KEY,stamp TEXT,site TEXT,mode TEXT,total INTEGER,error TEXT,slot TEXT);
   CREATE INDEX IF NOT EXISTS news_slot ON news_runs(slot);
   CREATE TABLE IF NOT EXISTS news_events(id INTEGER PRIMARY KEY,k TEXT,name TEXT,state TEXT,stamp TEXT,title TEXT,site TEXT,url TEXT,matched TEXT,pkg TEXT,notice TEXT,UNIQUE(k,state));
@@ -225,6 +226,7 @@ def grouped(c):
     for item in games.values():
         pkg=item["pkg"]
         item["icon"]=icons.get(pkg.lower(),"")
+        item["cached"]=bool(pkg and hot_api.get_settings().icon_cache_mb and hot_api.artwork.path(pkg).is_file())
         item["lookup"]="https://play.google.com/store/apps/details?id="+pkg if hot.PKG.fullmatch(pkg) and "Android" in item["platforms"] and not item["play"] else ""
         platforms=item.pop("platforms")
         item["platform"]="、".join(label for p,label in (("Android","安卓"),("PC","PC")) if p in platforms)
@@ -254,6 +256,14 @@ def save(report, when, period):
                 "INSERT INTO news_runs VALUES(NULL,?,?,?,?,?,?)",
                 (stamp, site, mode, total, error, period),
             )
+            from backend.news_feed import limited
+            if limited(error):
+                c.execute("""INSERT INTO news_guard(site,strikes,until) VALUES(?,1,?)
+                    ON CONFLICT(site) DO UPDATE SET strikes=strikes+1,
+                    until=CASE WHEN strikes>=1 THEN ? ELSE excluded.until END""",
+                    (site,int(when.timestamp())+21600,int(when.timestamp())+86400))
+            elif total:
+                c.execute("UPDATE news_guard SET strikes=0,until=0 WHERE site=?",(site,))
             stats = getattr(report, "stats", {}).get(site, {})
             hits=set()
             added=set()
@@ -372,13 +382,31 @@ def popup(alerts):
         ).start()
 
 
-async def run(period=""):
+def controls(c):
+    now=datetime.now(ZONE).timestamp()
+    result={site:dict(paused=False,until="",last_ok="") for site in SITES}
+    for site,paused,until in c.execute("SELECT site,paused,until FROM news_guard"):
+        if site in result:
+            result[site].update(paused=bool(paused),until=datetime.fromtimestamp(until,ZONE).strftime("%m-%d %H:%M") if until>now else "")
+    for site,stamp in c.execute("SELECT site,max(stamp) FROM news_runs WHERE total>0 GROUP BY site"):
+        if site in result:result[site]["last_ok"]=stamp
+    return result
+
+
+def enabled(site):
+    with hot.db() as c:
+        return [s for s,v in controls(c).items() if (not site or s==site) and not v["paused"] and not v["until"]]
+
+
+async def run(period="",site=""):
     global busy
     if busy:
         return False
     busy = True
     try:
-        result = await collect()
+        active=await asyncio.to_thread(enabled,site)
+        if not active:return bool(period)
+        result = await collect() if len(active)==len(SITES) else await collect(active)
         alerts = await asyncio.to_thread(save, result, datetime.now(ZONE), period)
         popup(alerts)
         return True
@@ -413,8 +441,16 @@ async def monitor():
 
 
 @router.post("/run")
-async def manual():
-    return {"started": await run()}
+async def manual(site:str=""):
+    return {"started": await run(site=site)}
+
+
+@router.post("/pause")
+def pause(site:str,paused:bool):
+    if site not in SITES or busy:return {"ok":False}
+    with hot.db() as c:
+        c.execute("INSERT INTO news_guard(site,paused) VALUES(?,?) ON CONFLICT(site) DO UPDATE SET paused=excluded.paused",(site,int(paused)))
+    return {"ok":True}
 
 
 @router.get("")
@@ -424,7 +460,9 @@ def listing():
         def rows(sql):
             return [dict(r) for r in c.execute(sql)]
 
+        control=controls(c)
         return dict(
+            controls=control,
             busy=busy,
             events=grouped(c),
             sites=[

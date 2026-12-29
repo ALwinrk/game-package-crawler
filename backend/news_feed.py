@@ -221,7 +221,9 @@ class Renderer:
                     else route.continue_()
                 ),
             )
-            page.goto(url, wait_until="commit", timeout=18000)
+            response=page.goto(url, wait_until="commit", timeout=18000)
+            if response and response.status in (401,403,429):
+                raise ValueError(f"HTTP {response.status}")
             _, sel, cap = FEEDS[site]
             links = page.locator(sel)
             links.nth(4).wait_for(state="attached", timeout=35000)
@@ -275,10 +277,25 @@ class Report(dict):
 
 
 def issue(e):
+    import socket
+    if isinstance(e,(aiohttp.ClientProxyConnectionError,aiohttp.ClientHttpProxyError)):return "代理连接失败"
+    if isinstance(e,aiohttp.ClientSSLError):return "TLS 证书或握手失败"
+    if isinstance(e,aiohttp.ClientConnectorError):
+        cause=e.os_error
+        if isinstance(cause,socket.gaierror):return f"DNS 解析失败 ({cause.errno})"
+        return f"连接失败 {type(cause).__name__} ({cause.errno})"
+    if isinstance(e,asyncio.TimeoutError):return "连接超时 TimeoutError"
+    code=re.search(r"net::ERR_[A-Z_]+",str(e))
+    if code:return code.group()
+
     return str(e)[:50] if isinstance(e, ValueError) else type(e).__name__
 
 
-async def scan():
+def limited(text):
+    return any(x in text for x in ("HTTP 401","HTTP 403","HTTP 429"))
+
+
+async def scan(selected=None):
     history, backlog = await asyncio.to_thread(cache)
     report = Report()
     renderer = Renderer()
@@ -286,7 +303,7 @@ async def scan():
     detail_slots = asyncio.Semaphore(2)
     with ThreadPoolExecutor(max_workers=1) as worker:
         async with aiohttp.ClientSession(
-            connector=aiohttp.TCPConnector(limit=3, limit_per_host=2),
+            connector=aiohttp.TCPConnector(limit=3, limit_per_host=2, resolver=aiohttp.ThreadedResolver(), ttl_dns_cache=300),
             timeout=aiohttp.ClientTimeout(total=18),
         ) as client:
 
@@ -307,6 +324,17 @@ async def scan():
                 found = {}
                 modes = {"HTTP"}
                 events = []
+                stopped=False
+
+                def stop_on(exc):
+                    nonlocal stopped
+                    if limited(issue(exc)) or isinstance(exc,(aiohttp.ClientConnectionError,aiohttp.ClientHttpProxyError,asyncio.TimeoutError)):
+                        stopped=True
+                        stats["stop"]="访问受限" if limited(issue(exc)) else "网络异常"
+                        from backend.core.network import select
+                        try:stats["route"]=select(root)[1]
+                        except Exception:pass
+
                 try:
                     if site == PG:
                         try:
@@ -319,8 +347,10 @@ async def scan():
                                 found[a.url] = a
                             stats["soft"] = len(found)
                         except Exception as exc:
+                            stop_on(exc)
                             issues.append("试运营 " + issue(exc))
                     for i in range(1, 5):
+                        if stopped:break
                         url = root + path.format(i)
                         if site == PG and i == 1:
                             url = root + "/news/"
@@ -332,9 +362,10 @@ async def scan():
                             html = await get(client, url)
                             rows = await asyncio.to_thread(extract, site, html)
                         except Exception as exc:
+                            stop_on(exc)
                             reason = issue(exc)
-                        if reason in ("HTTP 401", "HTTP 403", "HTTP 429"):
-                            issues.append(f"第{i}页受限 {reason}")
+                        if stopped:
+                            issues.append(f"第{i}页 {reason}")
                             break
                         if len(rows) < 5 or (
                             site in (GNN, GK)
@@ -349,6 +380,7 @@ async def scan():
                                 if len(extra) > len(rows):
                                     rows = extra
                             except Exception as exc:
+                                stop_on(exc)
                                 issues.append(f"第{i}页 {reason} 渲染{issue(exc)}")
                         if len(rows) < 5:
                             issues.append(f"第{i}页仅{len(rows)}条")
@@ -375,7 +407,7 @@ async def scan():
                             stats["stop"] = "页数上限"
                             break
                     if (
-                        site in (GM, PG)
+                        not stopped and site in (GM, PG)
                         and len(found) < cap
                         and stats["stop"] != "命中历史"
                     ):
@@ -389,6 +421,7 @@ async def scan():
                                 if a.mobile and re.search(DETAIL, a.title, re.I):
                                     found.setdefault(a.url, a)
                         except Exception as exc:
+                            stop_on(exc)
                             issues.append("首页 " + issue(exc))
                     new = [a for a in found.values() if history.get(a.url) != a.fp]
                     stats["fresh"] = len(new)
@@ -416,6 +449,7 @@ async def scan():
                                     raise ValueError("正文不足")
                                 return text
                             except Exception as exc:
+                                stop_on(exc)
                                 issues.append("详情 " + issue(exc))
                                 return None
 
@@ -440,13 +474,12 @@ async def scan():
                         candidates[:5]
                         + [a for a, _, _ in pending.values() if a not in candidates[:5]]
                     )[:8]
-                    stats["details"] = len(batch)
-                    bodies = dict(
-                        zip(
-                            [a.url for a in batch],
-                            await asyncio.gather(*(enrich(a) for a in batch)),
-                        )
-                    )
+                    bodies={}
+                    for a in batch:
+                        if stopped:break
+                        bodies[a.url]=await enrich(a)
+                    batch=batch[:len(bodies)]
+                    stats["details"]=len(batch)
                     for a in batch:
                         _, tries, quiet = pending.pop(a.url)
                         report.resolved.add(a.url)
@@ -494,7 +527,7 @@ async def scan():
                 )
 
             try:
-                await asyncio.gather(*(one(site) for site in SITES))
+                await asyncio.gather(*(one(site) for site in (SITES if selected is None else selected)))
             finally:
                 await loop.run_in_executor(worker, renderer.close)
     return report
