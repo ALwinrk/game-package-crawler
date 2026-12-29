@@ -57,12 +57,14 @@ def prepare(mode,ids=None):
             if not auto and job["state"]=="waiting":pass
             elif not auto or job["mode"]!="auto" or job["state"] in ("paused","interrupted","running"):
                 return "已有未完成任务，请先继续或停止"
-            if auto and job["day"]==day:
+            if auto and job["state"]=="blocked":
                 c.execute("UPDATE hot_job SET state='running',note=''")
                 return ""
         params=[]
         where=ACTIVE
-        if mode=="page":
+        if mode=="single" and (not ids or len(ids)!=1):
+            return "请选择一款游戏"
+        if mode in ("page","single"):
             if not ids or len(ids)>50:return "当前页没有可查游戏"
             where+=" AND id IN ("+",".join("?" for _ in ids)+")"
             params=list(ids)
@@ -72,8 +74,8 @@ def prepare(mode,ids=None):
                   min(due) AS due,min(id) AS first_id FROM games WHERE {where} GROUP BY p
                   ORDER BY (min(due)<0) DESC,(max(checked)<?) DESC,reserve DESC,last,due,first_id"""
         rows=c.execute(sql,(*params,midnight-86400)).fetchall()
-        tasks=[(r["p"],) for r in rows if hot.PKG.fullmatch(r["p"]) and
-               (not auto or r["last"]<midnight and r["due"]<=time.time())]
+        tasks=[(r["p"],) for r in rows if hot.PKG.fullmatch(r["p"])]
+        if mode=="single" and not tasks:return "游戏缺少有效包名或监控已暂停"
         c.execute("DELETE FROM hot_tasks")
         c.executemany("INSERT INTO hot_tasks(pkg) VALUES(?)",tasks)
         c.execute("INSERT OR REPLACE INTO hot_job VALUES(1,?,?,?,'')",(mode,"running",day))
@@ -104,7 +106,6 @@ def permission(auto,gap):
         c.execute("BEGIN IMMEDIATE")
         r=c.execute("SELECT * FROM hot_requests").fetchone()
         n=r["n"] if r["day"]==day else 0
-        if auto and n>=100:return -1
         wait=r["last"]+gap-now
         if wait>0:return wait
         c.execute("UPDATE hot_requests SET last=?,day=?,n=?",(now,day,n+int(auto)))

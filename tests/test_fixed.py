@@ -60,7 +60,7 @@ def test_queue_restart_and_filters(tmp_path,monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_queue_batches_448(tmp_path,monkeypatch):
+async def test_full_and_single_449(tmp_path,monkeypatch):
     from backend import hot_queue as q
     import asyncio
     monkeypatch.setattr(hot,'DB',tmp_path/'queue.db')
@@ -68,19 +68,25 @@ async def test_queue_batches_448(tmp_path,monkeypatch):
     q.init()
     with hot.db() as c:
         c.executemany("INSERT INTO games(k,name,pkg,res,low) VALUES(?,?,?,0,0)",
-                      [(str(i),str(i),f"app.g{i}") for i in range(43)])
+                      [(str(i),str(i),f"app.g{i}") for i in range(123)])
     monkeypatch.setattr(hot_api.get_settings(),"hot_auto",True)
     monkeypatch.setattr(hot_api,"match_local",lambda:None)
     monkeypatch.setattr(hot_api,"recent",lambda rows:[("local","1.2","")])
     def record(rows,infos,states,pkg,source):
         with hot.db() as c:q.mark(c,pkg,source)
     monkeypatch.setattr(hot_api,"record",record)
-    for left in (23,3,0):
+    with hot.db() as c:
+        c.execute("UPDATE games SET checked=unixepoch(),due=unixepoch()+86400")
+        c.execute("UPDATE hot_requests SET day=?,n=100,last=0",(q.today(),))
+    assert q.permission(True,30)==0
+    for left in (0,0):
         await hot_api.batch()
         assert q.status()["remaining"]==left
-    assert q.status()["state"]=="done" and q.status()["cached"]==43
+    assert q.status()["state"]=="done" and q.status()["cached"]==123
+    checked=[]
     event=asyncio.Event()
     async def mock_scan(rows):
+        checked.append(rows[0]["pkg"])
         await event.wait()
         return [],{}
     monkeypatch.setattr(hot_api,"recent",lambda rows:[])
@@ -91,6 +97,14 @@ async def test_queue_batches_448(tmp_path,monkeypatch):
     event.set()
     await hot_api._task
     assert q.status()["state"]=="paused"
+    assert await hot_api.start("single",[3])=="单款排查完成，原队列已保留"
+    assert checked==["app.g2"] and q.status()["remaining"]==122
     await hot_api.start("resume")
     await hot_api._task
     assert q.status()["remaining"]==0
+    assert len(checked)==len(set(checked))==123
+    checked.clear()
+    result=await hot_api.job("single",[4])
+    assert result["message"]=="任务已启动"
+    await hot_api._task
+    assert checked==["app.g3"] and q.status()["total"]==1

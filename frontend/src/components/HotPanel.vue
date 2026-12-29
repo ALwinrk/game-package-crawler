@@ -27,7 +27,7 @@
         </template>
       </div>
     </el-dialog>
-    <FixedSchedule group="hot" :ids="items.map(r=>r.id)" />
+    <FixedSchedule group="hot" ref="schedulePanel" />
     <div class="bar" style="flex-wrap:wrap">
       <strong>本页图标</strong>
       <span>已缓存 {{items.filter(r=>r.cached).length}} · 已显示 {{loaded.size}} · 加载失败 {{failed.size}} · 无地址 {{items.filter(r=>!r.cached&&!r.icon&&r.pkg).length}} · 待匹配包名 {{items.filter(r=>!r.pkg).length}}</span>
@@ -80,7 +80,7 @@
       </template></el-table-column>
       <el-table-column label="操作" min-width="158"><template #default="{row:r}">
         <el-button v-if="!r.pkg" link type="primary" @click="match(r)">绑定包名</el-button>
-        <el-button v-else-if="!r.paused&&r.low<3&&(!r.res||!r.launched)" link type="primary" @click="act(r,'check')">排查</el-button>
+        <el-button v-else-if="!r.paused&&r.low<3&&(!r.res||!r.launched)" link type="primary" @click="schedulePanel?.single(r.id)">单款排查</el-button>
         <el-button v-if="r.pending" link type="success" @click="act(r,'done')">已处理</el-button>
       </template></el-table-column>
     </el-table>
@@ -101,6 +101,7 @@ import {useAppStore} from '../stores/app'
 const store=useAppStore(),emit=defineEmits(['count'])
 const filters={'':'全部记录',pending:'待处理',active:'热游监控',reserve:'预约监控',live:'已可安装',match:'待匹配',paused:'已暂停'}
 const mode=ref(''),q=ref(''),page=ref(1),total=ref(0),items=ref<any[]>([]),meta=ref<any>({})
+const schedulePanel=ref<InstanceType<typeof FixedSchedule>>()
 const showReport=ref(false)
 const settings=ref(false),url=ref('')
 const loaded=ref(new Set<number>()),failed=ref(new Set<number>()),filling=ref(false)
@@ -147,7 +148,7 @@ async function sync(link:string){
   catch(e:any){ElMessage.error(e.message)}
 }
 async function act(r:any,op:string,pkg=''){
-  try{await api('/'+r.id,{op,pkg,seq:r.events[0]?.seq||0});if(op==='check')ElMessage.success('已加入排查队列');await poll()}
+  try{await api('/'+r.id,{op,pkg,seq:r.events[0]?.seq||0});await poll()}
   catch(e:any){ElMessage.error(e.message)}
 }
 async function match(r:any){

@@ -336,10 +336,9 @@ def recent(rows):
         and not re.fullmatch(r"20\d{2}-\d{1,2}-\d{1,2}",v)]
 
 
-async def worker(auto):
+async def worker(auto,single=False):
     global running,message,_changed
     _changed=asyncio.Event()
-    attempts=0
     final="interrupted"
     message="任务中断，进度已保存"
     try:
@@ -355,17 +354,11 @@ async def worker(auto):
             if not rows:
                 await asyncio.to_thread(queue.skip,pkg)
                 continue
-            if auto and attempts>=20:
-                final,message="waiting","本时段已处理 20 款，等待下个时段"
-                break
-            local=await asyncio.to_thread(recent,rows)
+            local=[] if single else await asyncio.to_thread(recent,rows)
             if local:
                 await asyncio.to_thread(record,rows,local,{},pkg,"local")
             else:
                 wait=await asyncio.to_thread(queue.permission,auto,max(30,get_settings().detail_gap))
-                if wait<0:
-                    final,message="waiting","今日自动请求已达上限"
-                    break
                 if wait:
                     message=f"间隔保护，约 {wait} 秒后继续"
                     try:await asyncio.wait_for(_changed.wait(),min(wait,5))
@@ -380,7 +373,6 @@ async def worker(auto):
                     final,message="blocked","访问受限，已冷却并保留断点"
                     break
                 await asyncio.to_thread(record,rows,infos,states,pkg,"remote")
-            attempts+=1
     except asyncio.CancelledError:
         message="服务退出，已保存断点"
         raise
@@ -395,6 +387,30 @@ async def worker(auto):
         finally:running=False
 
 
+async def standalone(i):
+    """Check one package while a suspended full job retains its cursor."""
+    global message
+    with hot.db() as c:
+        selected=c.execute(f"SELECT pkg FROM games WHERE id=? AND {queue.ACTIVE}",(i,)).fetchone()
+        if not selected or not hot.PKG.fullmatch(selected[0].strip()):return "所选游戏不可排查"
+        pkg=selected[0].strip().lower()
+        rows=[dict(r) for r in c.execute(f"SELECT * FROM games WHERE lower(trim(pkg))=? AND {queue.ACTIVE} ORDER BY res DESC,id",(pkg,))]
+        pending=c.execute("SELECT 1 FROM hot_tasks WHERE pkg=? AND done=''",(pkg,)).fetchone()
+    wait=await asyncio.to_thread(queue.permission,False,max(30,get_settings().detail_gap))
+    if wait:return f"间隔保护，请在 {wait} 秒后再试"
+    message="单款排查中 · "+rows[0]["name"]
+    try:
+        infos,states=await scan(rows)
+        await asyncio.to_thread(record,rows,infos,states,pkg if pending else "","remote")
+        message="单款排查完成，原队列已保留"
+    except PermissionError:
+        await asyncio.to_thread(cooldown,int(time.time())+max(60,get_settings().cooldown_minutes)*60)
+        message="访问受限，已冷却并保留断点"
+    except Exception as exc:
+        message="单款读取异常 "+type(exc).__name__
+    return message
+
+
 async def start(mode,ids=None):
     global running,message,last_start,_command,_task
     if running:return "已有排查或图标补全任务"
@@ -404,7 +420,9 @@ async def start(mode,ids=None):
     try:
         if await asyncio.to_thread(cooldown)>time.time():return "站点冷却中，暂不能排查"
         if hot_sync.status["busy"]:return "表格同步中，请稍后再试"
-        if mode!="resume":
+        if mode=="single" and ids and len(ids)==1 and (await asyncio.to_thread(queue.status)).get("state") in ("paused","interrupted","blocked"):
+            return await standalone(ids[0])
+        if mode not in ("resume","single"):
             await asyncio.to_thread(match_local)
         note=await asyncio.to_thread(queue.prepare,mode,ids)
         if note:return note
@@ -413,7 +431,7 @@ async def start(mode,ids=None):
         _changed.clear()
         last_start=time.monotonic()
         message="任务已启动"
-        _task=asyncio.create_task(worker(job["mode"]=="auto"))
+        _task=asyncio.create_task(worker(job["mode"]=="auto",job["mode"]=="single"))
         launched=True
         return message
     finally:
@@ -431,7 +449,7 @@ async def batch(manual=False):
 @router.post("/schedule/job")
 async def job(action:str,ids:list[int]):
     global _command
-    if action in ("all","page","resume"):
+    if action in ("all","page","single","resume"):
         if action=="resume" and not get_settings().hot_auto and (await asyncio.to_thread(queue.status)).get("mode")=="auto":
             return {"message":"请先开启自动排查，或停止旧任务后手动排查"}
         return {"message":await start(action,ids)}
