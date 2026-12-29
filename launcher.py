@@ -180,6 +180,12 @@ if __name__ == "__main__":
         from backend.main import app
         from backend.cron.update_tracker import _parse_apkcombo_html
         assert app.version == "4.4.6"
+        from backend.artwork import decode
+        from PIL import Image
+        import io
+        sample = io.BytesIO()
+        Image.new("RGB", (256, 256)).save(sample, "WEBP")
+        assert Image.open(io.BytesIO(decode(sample.getvalue()))).size == (144, 144)
         assert (get_bundle_dir() / "frontend/dist/index.html").is_file()
         assert _parse_apkcombo_html('<a href="/zh/demo/org.demo.game/">Demo</a>')[0]["package_name"] == "org.demo.game"
         if "--check-combo" in sys.argv:

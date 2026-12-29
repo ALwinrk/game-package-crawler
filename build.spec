@@ -215,7 +215,6 @@ a = Analysis(
         "customtkinter",
         "tkinter",
         "matplotlib",
-        "PIL",
         "numpy",
         "pandas",
         "IPython",
