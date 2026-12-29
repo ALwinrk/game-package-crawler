@@ -260,3 +260,28 @@ def test_month(isolated):
         h.package("https://apkcombo.com/zh/apk-downloader/#package=org.example.demo")
         == "org.example.demo"
     )
+
+
+def test_filter_and_report_447(isolated,monkeypatch):
+    monkeypatch.setattr(sync,"status",dict(message="同步完成",completed=1,total=1,failed=[]))
+    with h.db() as c:
+        c.execute("INSERT INTO games(id,k,name) VALUES(1,'legacy','A玩家移植版')")
+        c.execute("INSERT INTO alerts(id,kind,detail) VALUES(1,'test','test')")
+        c.execute("INSERT INTO versions(id,source) VALUES(1,'test')")
+        c.execute("INSERT INTO entries(title,k,name) VALUES('x','legacy','A玩家移植版')")
+    h.init()
+    with h.db() as c:
+        for t in ("games","alerts","versions","entries"):
+            assert not c.execute("SELECT 1 FROM "+t).fetchone()
+    before=sync.begin_sync()
+    rows=[header,row("测试玩家 移植",9999999),row("A網頁版",9999999,"预约"),row("B网页版",8888888),
+          row("保留手机版",500),row("同包名别名",300)]
+    sync.save("x","2026-12-29",rows)
+    assert len(sync.begin_sync())==2
+    assert sync.finish_sync(before,True)["names"]==["保留手机版"]
+    before=sync.begin_sync()
+    sync.save("x","2026-12-29",rows)
+    assert sync.finish_sync(before,False)["names"]==[]
+    sync.save("y","2026-12-29",rows[:4])
+    h.init()
+    assert api.status()["report"]["names"]==[]

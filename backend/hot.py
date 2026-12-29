@@ -14,6 +14,7 @@ from backend.core.version import compare_versions, is_plausible_version
 DB = Path("data/hot.db")
 PKG = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)+", re.ASCII)
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS hot_reports(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sheets(title TEXT PRIMARY KEY,day TEXT,checked INTEGER);
 CREATE TABLE IF NOT EXISTS entries(title TEXT,k TEXT,day TEXT,n INTEGER,res INTEGER,pkg TEXT,name TEXT,
  PRIMARY KEY(title,k));
@@ -50,6 +51,17 @@ def init():
     with db() as c:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
+        # Purge only local hot-list rows. Leave worksheets and shared sources intact.
+        c.create_function("excluded_hot",1,excluded,deterministic=True)
+        c.execute("DELETE FROM entries WHERE excluded_hot(name)")
+        c.execute("DELETE FROM versions WHERE id IN (SELECT id FROM games WHERE excluded_hot(name))")
+        c.execute("DELETE FROM alerts WHERE id IN (SELECT id FROM games WHERE excluded_hot(name))")
+        c.execute("DELETE FROM games WHERE excluded_hot(name)")
+
+
+def excluded(name):
+    text=re.sub(r"[\s\u200b-\u200d\ufeff]+","",norm(name))
+    return "玩家移植" in text or "网页版" in text or "網頁版" in text
 
 
 def norm(v):
@@ -110,7 +122,7 @@ def boundary(v):
     )
 
 
-def parse(rows):
+def parse(rows, skipped=None):
     result = {}
     cols = None
     for row in rows:
@@ -127,6 +139,11 @@ def parse(rows):
             continue
         if boundary(name) or any("下载量" in v for v in r[1:]):
             break
+
+        if excluded(name):
+            if skipped is not None:
+                skipped.add(name)
+            continue
 
         def field(pattern):
             return next((x for h, x in zip(cols, r) if re.search(pattern, h)), "")
@@ -170,8 +187,9 @@ def parse(rows):
 
 
 def ingest(c, title, day, rows):
-    items = parse(rows)
-    if not items:
+    skipped=set()
+    items = parse(rows, skipped)
+    if not items and not skipped:
         raise ValueError("空表，保留旧数据")
     keys = {r[0] for r in c.execute("SELECT k FROM entries WHERE title=?", (title,))}
     c.execute("DELETE FROM entries WHERE title=?", (title,))

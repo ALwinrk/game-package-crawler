@@ -97,6 +97,7 @@ def summary(c):
         seq=c.execute("SELECT ifnull(max(seq),0) FROM alerts").fetchone()[0],
         sheets=c.execute("SELECT count(*) FROM sheets").fetchone()[0],
         sync=hot_sync.status.copy(),
+        report=hot_sync.latest(c),
     )
 
 

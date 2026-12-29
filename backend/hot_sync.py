@@ -205,7 +205,8 @@ async def online(url, full):
         for title, day in todo:
             try:
                 rows = await read_tab(page, title)
-                if not hot.parse(rows):
+                skipped=set()
+                if not hot.parse(rows,skipped) and not skipped:
                     raise ValueError("空表")
                 batch.append((title, day, rows))
                 failures = 0
@@ -224,6 +225,63 @@ async def online(url, full):
             await asyncio.to_thread(save_batch, batch)
     finally:
         await page.close()
+
+
+def snapshot(c):
+    return [(r[0],(r[1] or "").strip().lower(),r[2]) for r in c.execute(
+        "SELECT k,pkg,name FROM games ORDER BY n DESC,id")]
+
+
+def begin_sync():
+    with hot.db() as c:
+        return snapshot(c)
+
+
+def additions(before,after):
+    keys={k for k,_,_ in before}
+    packages={pkg for _,pkg,_ in before if pkg}
+    # A pre-existing game gaining a package during sync is still not new.
+    packages.update(pkg for k,pkg,_ in after if k in keys and pkg)
+    names=[]
+    for k,pkg,name in after:
+        if k in keys or (pkg and pkg in packages) or hot.excluded(name):
+            continue
+        names.append(name)
+        if pkg:packages.add(pkg)
+    return names
+
+
+def latest(c):
+    row=c.execute("SELECT id,payload FROM hot_reports ORDER BY id DESC LIMIT 1").fetchone()
+    return dict(id=row[0],**json.loads(row[1])) if row else None
+
+
+def finish_sync(before,full):
+    from datetime import datetime
+    from backend.cron.fixed import ZONE
+    with hot.db() as c:
+        names=additions(before,snapshot(c))
+        report=dict(stamp=datetime.now(ZONE).strftime("%Y-%m-%d %H:%M:%S"),
+                    mode="手动" if full else "自动",names=names,
+                    message=status["message"],total=status["total"],
+                    success=max(0,status["completed"]-len(status["failed"])),
+                    failed=list(status["failed"]))
+        c.execute("INSERT INTO hot_reports(payload) VALUES(?)",(json.dumps(report,ensure_ascii=False),))
+        c.execute("DELETE FROM hot_reports WHERE id <= (SELECT max(id)-30 FROM hot_reports)")
+        return latest(c)
+
+
+def notify(report):
+    import sys
+    if sys.platform!="win32":return
+    import ctypes,threading
+    names=report["names"]
+    text=f"{report['message']} · 成功读取 {report['success']}/{report['total']} 张分表"
+    if names or report["success"]:
+        text+=f"\n本轮新增 {len(names)} 款\n"+"\n".join(names[:10])
+    if len(names)>10:text+="\n完整名单请查看热游更新 → 同步结果"
+    threading.Thread(target=ctypes.windll.user32.MessageBoxW,
+                     args=(None,text,"热游"+report["mode"]+"同步结果",0x10040),daemon=True).start()
 
 
 async def sync_loop():
@@ -246,7 +304,9 @@ async def sync_loop():
         full = wake.is_set()
         wake.clear()
         status.update(busy=True, total=0, completed=0, failed=[], message="正在读取")
+        before=None
         try:
+            before=await asyncio.to_thread(begin_sync)
             url = (
                 config.read_text(encoding="utf-8-sig").strip()
                 if config.exists()
@@ -258,10 +318,10 @@ async def sync_loop():
                 await asyncio.to_thread(local, full)
             else:
                 status.update(message="请设置金山链接或放入 data/hot.xlsx")
-            if url or book.exists():
+            if URL.fullmatch(url) or book.exists():
                 status.update(
                     message=(
-                        "部分分表读取失败，已保留旧数据，请检查复制权限或使用同步副本"
+                        ("同步失败，所有分表均未读取" if len(status["failed"])>=status["completed"] else "部分同步成功，请检查失败的分表")
                         if status["failed"]
                         else "同步完成"
                     )
@@ -271,4 +331,12 @@ async def sync_loop():
                 message="读取失败，请检查链接、网络及工作表权限 · " + type(exc).__name__
             )
         finally:
-            status.update(busy=False)
+            try:
+                if before is not None:
+                    report=await asyncio.to_thread(finish_sync,before,full)
+                    notify(report)
+            except Exception:
+                from loguru import logger
+                logger.exception("同步结果通知失败")
+            finally:
+                status.update(busy=False)

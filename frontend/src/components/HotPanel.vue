@@ -9,6 +9,24 @@
       <el-button @click="settings=true">只读同步设置</el-button>
       <el-button type="primary" :loading="meta.sync?.busy" @click="sync('')">重扫近 30 天</el-button>
     </header>
+    <div v-if="meta.report" class="sync-report">
+      <b>{{meta.report.mode}}同步结果 · {{meta.report.stamp}}</b>
+      <span>{{meta.report.message}} · 成功读取 {{meta.report.success}} / {{meta.report.total}} 张分表</span>
+      <strong v-if="meta.report.success || meta.report.names.length">新增 {{meta.report.names.length}} 款</strong>
+      <el-button size="small" @click="showReport=true">查看同步结果</el-button>
+    </div>
+    <el-dialog v-model="showReport" title="热游同步结果" width="min(560px,92vw)" append-to-body>
+      <div v-if="meta.report">
+        <p>{{meta.report.stamp}}（北京时间） · {{meta.report.mode}} · {{meta.report.message}}</p>
+        <p>成功读取 {{meta.report.success}} / {{meta.report.total}} 张分表</p>
+        <p v-if="meta.report.failed.length">读取失败：{{meta.report.failed.join('、')}}</p>
+        <template v-if="meta.report.success || meta.report.names.length">
+          <b>新增 {{meta.report.names.length}} 款</b>
+          <ol style="max-height:45vh;overflow:auto;overflow-wrap:anywhere"><li v-for="(name,i) in meta.report.names" :key="i">{{name}}</li></ol>
+          <el-button v-if="meta.report.names.length" @click="copy(meta.report.names.join('\n'))">复制新增名单</el-button>
+        </template>
+      </div>
+    </el-dialog>
     <FixedSchedule group="hot" />
     <div class="bar" style="flex-wrap:wrap">
       <strong>本页图标</strong>
@@ -83,6 +101,7 @@ import {useAppStore} from '../stores/app'
 const store=useAppStore(),emit=defineEmits(['count'])
 const filters={'':'全部记录',pending:'待处理',active:'热游监控',reserve:'预约监控',live:'已可安装',match:'待匹配',paused:'已暂停'}
 const mode=ref(''),q=ref(''),page=ref(1),total=ref(0),items=ref<any[]>([]),meta=ref<any>({})
+const showReport=ref(false)
 const settings=ref(false),url=ref('')
 const loaded=ref(new Set<number>()),failed=ref(new Set<number>()),filling=ref(false)
 let epoch=0
@@ -140,6 +159,7 @@ onMounted(()=>{poll();polling=window.setInterval(poll,15000)})
 onUnmounted(()=>{clearInterval(polling);clearTimeout(debounce)})
 </script>
 <style scoped>
+.sync-report{display:flex;align-items:center;flex-wrap:wrap;gap:10px;background:var(--el-fill-color-light);padding:10px 14px;margin:10px 0;border-radius:8px;font-size:13px}.sync-report strong{color:var(--el-color-success)}
 .hot{padding:16px;min-width:0}
 header,.bar,.identity{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 header>div{margin-right:auto}
