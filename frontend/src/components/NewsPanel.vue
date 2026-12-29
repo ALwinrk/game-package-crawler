@@ -21,6 +21,11 @@
     </el-table>
     <p>列表按链接去重。增量包含新增和标题变更，详情为本轮请求数，待补为留到下轮的详情，命中与入库按站内游戏去重，仅统计安卓和 PC。</p>
     <el-alert v-if="failure" type="warning" :title="failure" />
+    <h3>本地匹配覆盖率 · 当前筛选 {{ rows.length }} 款</h3>
+    <p><el-tag v-for="[field,label] in coverage" :key="field" style="margin:0 8px 6px 0" type="info">
+      {{ label }} {{ count(field) }} 款 · {{ Math.round(100*count(field)/(rows.length||1)) }}%
+    </el-tag></p>
+    <p>历史资讯自动关联本地数据。按包名查 Play 仅提供查询入口，未验证上架状态。图标按已匹配的地址统计。</p>
     <el-tabs v-model="mode">
       <el-tab-pane label="最近资讯" name="all"/>
       <el-tab-pane label="提醒记录" name="notice"/>
@@ -71,6 +76,8 @@ const columns=[['pages','页 / 批'],['total','列表'],['mobile','安卓或PC']
 const mode=ref('all'), running=ref(false), failure=ref('')
 const data=ref<any>({events:[],errors:[],sites:[]})
 const rows=computed(()=>data.value.events.filter((r:any)=>mode.value==='all'||r[mode.value]))
+const coverage=[['pkg','包名'],['icon','图标'],['play','Play 原文链接'],['official','官网'],['lookup','按包名查 Play']]
+const count=(field:string)=>rows.value.filter((r:any)=>r[field]).length
 let timer:number|undefined
 let loading=false
 async function request(run=false){

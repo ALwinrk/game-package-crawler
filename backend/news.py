@@ -31,8 +31,30 @@ def slot(now):
     return f"{now:%Y%m%d}-{max(h for h in HOURS if h<=now.hour):02}"
 
 
+from functools import lru_cache
+try:
+    from opencc import OpenCC
+    simplify = OpenCC("t2s").convert
+except ImportError:
+    def simplify(text):
+        return text.translate(str.maketrans("銀奧維修國際預約時遊戲跡", "银奥维修国际预约时游戏迹"))
+
+
+@lru_cache(maxsize=8192)
 def key(name):
-    return re.sub(r"[\W_]+", "", hot.norm(name).casefold())
+    text = simplify(hot.norm(name or "")).casefold()
+    text = re.sub(r"\s*\([^()]{0,40}(?:上线|预约|公测|开服)\)$", "", text)
+    label = re.sub(r"[\W_]+", "", text)
+    # Explicit bilingual titles only. Never strip arbitrary subtitles or sequel numbers.
+    return {"lostorder落世循迹":"lostorder", "restorychillrepairshop":"restory"}.get(label,label)
+
+
+def reservations(c):
+    result = {}
+    for row in c.execute("SELECT k,name,pkg FROM games WHERE res=1 AND paused=0"):
+        name = re.sub(r"(?:国际服|全球服|国服|日服|韩服|台服|美服)$","",key(row["name"]))
+        result[name] = row if name not in result else None
+    return {k:r for k,r in result.items() if r is not None}
 
 
 def classify(title, summary=""):
@@ -146,29 +168,41 @@ def packages(c):
     found={}
     for name,pkg in c.execute("SELECT name,pkg FROM games WHERE pkg!='' UNION ALL SELECT name,pkg FROM news_events WHERE pkg!=''"):
         if hot.PKG.fullmatch(pkg.strip()):
-            found.setdefault(key(name),set()).add(pkg.strip().lower())
-    return {k:next(iter(v)) for k,v in found.items() if len(v)==1}
+            found.setdefault(key(name),set()).add(pkg.strip())
+    from backend.db.database import get_connection
+    db = get_connection()
+    if {"app_name","package_name"} <= {r[1] for r in db.execute("pragma table_info(daily_updates)")}:
+        for name,pkg in db.execute("SELECT DISTINCT app_name,package_name FROM daily_updates WHERE app_name IS NOT NULL"):
+            if name and pkg and hot.PKG.fullmatch(pkg.strip()):
+                found.setdefault(key(name),set()).add(pkg.strip())
+    return {k:next(iter(v)) for k,v in found.items() if k and len(v)==1}
 
 
 def grouped(c):
     from backend.news_feed import scopes
     lookup=packages(c)
     games={}
+    reserved=reservations(c)
     for r in c.execute("""SELECT e.*,s.platform,s.region,d.play,d.official FROM news_events e LEFT JOIN news_dest d ON d.k=e.k
         LEFT JOIN news_scope s ON s.event=e.id ORDER BY e.id DESC"""):
         name=key(r["name"])
-        pkg=(r["pkg"] or lookup.get(name,"")).strip().lower()
+        pkg=(r["pkg"] or lookup.get(name,"")).strip()
         platforms={r["platform"]}
         if r["platform"] in (None,"未知"):
             platforms={p for p,_ in scopes(r["title"],"")}
             if pkg:platforms.add("Android")
+        elif r["platform"] in ("Android","PC") and re.search(r"\bPC\b|电脑版|電腦版|Android|安卓",r["title"],re.I):
+            platforms.update(p for p,_ in scopes(r["title"],""))
         platforms &= {"Android","PC"}
         if not platforms:continue
-        identity=pkg or "#"+name
+        identity=pkg.lower() or "#"+name
         if identity not in games:
             if len(games)>=200:continue
             games[identity]=dict(dict(r),pkg=pkg,platforms=set(),regions={},sites={},links={})
         item=games[identity]
+        match=reserved.get(name)
+        if match and not item["matched"] and (not pkg or not match["pkg"] or match["pkg"].lower()==pkg.lower()):
+            item["matched"]=match["name"]
         item["platforms"].update(platforms)
         if r["region"] and r["region"]!="未知":item["regions"][r["region"]]=1
         for field in ("notice","matched","play","official"):
@@ -176,7 +210,7 @@ def grouped(c):
         for site,url in c.execute("SELECT site,url FROM news_sources WHERE event=?",(r["id"],)):
             item["sites"][site]=1
             item["links"][url]=site
-    pkgs=[g["pkg"] for g in games.values() if g["pkg"]]
+    pkgs=[g["pkg"].lower() for g in games.values() if g["pkg"]]
     icons={}
     if pkgs:
         marks=",".join("?" for _ in pkgs)
@@ -186,11 +220,11 @@ def grouped(c):
             from backend.db.database import get_connection
             db=get_connection()
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='daily_updates'").fetchone():
-                for pkg,url in db.execute(f"SELECT lower(package_name),icon_url FROM daily_updates WHERE lower(package_name) IN ({marks}) AND icon_url LIKE 'https://%' ORDER BY fetched_at DESC",pkgs):
+                for pkg,url in db.execute(f"SELECT lower(trim(package_name)),icon_url FROM daily_updates WHERE lower(trim(package_name)) IN ({marks}) AND icon_url LIKE 'https://%' ORDER BY fetched_at DESC",pkgs):
                     icons.setdefault(pkg,url)
     for item in games.values():
         pkg=item["pkg"]
-        item["icon"]=icons.get(pkg,"")
+        item["icon"]=icons.get(pkg.lower(),"")
         item["lookup"]="https://play.google.com/store/apps/details?id="+pkg if hot.PKG.fullmatch(pkg) and "Android" in item["platforms"] and not item["play"] else ""
         platforms=item.pop("platforms")
         item["platform"]="、".join(label for p,label in (("Android","安卓"),("PC","PC")) if p in platforms)
@@ -213,7 +247,7 @@ def save(report, when, period):
             for entry in entries:
                 if len(entry)>6 and entry[6]:
                     label=key(entry[0])
-                    pkg=entry[6].lower()
+                    pkg=entry[6].strip()
                     if lookup.setdefault(label,pkg)!=pkg:lookup[label]=""
         for site, (mode, total, rows, error) in report.items():
             run_id = c.execute(
@@ -249,12 +283,7 @@ def save(report, when, period):
                     )
                     continue
                 if reserved is None:
-                    reserved = {
-                        key(r["k"]): r
-                        for r in c.execute(
-                            "SELECT k,name,pkg FROM games WHERE res=1 AND paused=0"
-                        )
-                    }
+                    reserved = reservations(c)
                 match = reserved.get(game)
                 if pkg:
                     match=next((r for r in reserved.values() if r["pkg"].lower()==pkg.lower()),match)

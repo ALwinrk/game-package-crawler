@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec — 游戏包名爬虫系统 v4.4.4 单文件打包 (FastAPI + Vue3 + Chromium)."""
+"""PyInstaller spec — 游戏包名爬虫系统 v4.4.5 单文件打包 (FastAPI + Vue3 + Chromium)."""
 
 import os
 import sys
@@ -65,7 +65,7 @@ if _config_file.exists():
 
 from PyInstaller.utils.hooks import collect_all, copy_metadata
 _extra_bins, _extra_imports = [], []
-for package in ("curl_cffi", "scrapling", "browserforge", "patchright", "playwright"):
+for package in ("opencc", "curl_cffi", "scrapling", "browserforge", "patchright", "playwright"):
     ds, bs, hs = collect_all(package)
     _datas.extend(ds)
     _extra_bins.extend(bs)

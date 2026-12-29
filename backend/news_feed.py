@@ -156,7 +156,7 @@ def detail_data(html):
             if u.hostname=="play.google.com" and u.path=="/store/apps/details" and pkg and hot.package(href)==pkg:
                 play="https://play.google.com/store/apps/details?id="+pkg
             label=" ".join([a.get_text(" ",strip=True),a.get("title",""),a.get("aria-label","")])
-            if len(packages)<=1 and re.search(r"官方網站|官方网站|官方站点|官網|官网|公式サイト|official (?:web)?site",label,re.I) and u.hostname not in SITES.values() and not hot.package(href):
+            if len(packages)<=1 and re.search(r"官方網站|官方网站|官方站点|官網|官网|公式サイト|official (?:web ?site|home ?page)",label,re.I) and not re.search(r"(^|\.)(x\.com|twitter\.com|youtube\.com|youtu\.be|facebook\.com|instagram\.com|discord\.gg|discord\.com|play\.google\.com|apps\.apple\.com|steampowered\.com)$", u.hostname) and u.hostname not in SITES.values() and not hot.package(href):
                 official=official or href
         except ValueError:continue
     return body_text(html),pkg,play,official

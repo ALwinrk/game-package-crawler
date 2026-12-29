@@ -1,6 +1,6 @@
 {
   "name": "game-package-crawler",
-  "version": "4.4.4",
+  "version": "4.4.5",
   "description": "游戏包名爬虫系统 — Web 前端",
   "scripts": {
     "dev": "vite",

@@ -270,3 +270,22 @@ def test_news_destinations(db):
     item=news.listing()["events"][0]
     assert item["icon"].endswith("/icon") and item["play"]==play and item["official"]==official
     assert not item["lookup"]
+
+
+def test_local_match_445(db,monkeypatch):
+    import sqlite3
+    from backend.db import database
+    local=sqlite3.connect(":memory:")
+    monkeypatch.setattr(database,"get_connection",lambda:local)
+    local.execute("CREATE TABLE daily_updates(app_name,package_name,icon_url,fetched_at)")
+    local.executemany("INSERT INTO daily_updates VALUES(?,?,'https://example.org/i',1)",
+                      [("银城:序章"," org.Game.One "),("Twin","org.a"),("Twin","org.b"),("Runner","org.run")])
+    rows=[(n,"预约","Android and PC",n,"Android","未知","") for n in ("銀城：序章","Twin","Runner 3")]
+    news.save({feed.GK:("HTTP",3,rows,"")},datetime.now(),"")
+    items={r["name"]:r for r in news.listing()["events"]}
+    game=items["銀城：序章"]
+    assert game["icon"] and game["lookup"].endswith("org.Game.One")
+    assert game["platform"]=="安卓、PC"
+    assert not items["Twin"]["pkg"] and not items["Runner 3"]["pkg"]
+    assert not feed.detail_data('<article><a href="https://x.com/demo">官网</a></article>')[3]
+    assert feed.detail_data('<article><a href="https://example.org">Official Homepage</a></article>')[3]
