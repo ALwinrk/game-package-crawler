@@ -369,7 +369,7 @@ def catalog_key(row):
 
 
 def inspect_catalog():
-    rows=get_connection().execute("SELECT id,source,package_name,detail_url,icon_url FROM daily_updates").fetchall()
+    rows=get_connection().execute("SELECT id,source,package_name,detail_url,icon_url FROM daily_updates WHERE source!='apkcombo'").fetchall()
     enabled=get_settings().icon_cache_mb
     result=[]
     seen={}

@@ -339,9 +339,9 @@ def test_daily_cached_art_and_pending_labels():
     dist=Path("frontend/dist")
     if not (dist/"index.html").exists():pytest.skip("build frontend")
     daily={}
-    for i,source in enumerate(("apkpure","apkpure_intl","apkcombo_new","apkcombo","apkcombo_trending","apkvision_updated","apkvision_new")):
-        daily[source]=[dict(vision_no_pkg=i==6,id=i+1,app_name="Demo"+str(i),package_name="" if i>=5 else "com.Demo.game"+str(i),
-            icon_url="https://apkvision.org/demo.png" if i>=5 else "",detail_url="https://apkvision.org/game/"+str(i))]
+    for i,source in enumerate(("apkpure","apkpure_intl","apkcombo_new","apkcombo_trending","apkvision_updated","apkvision_new")):
+        daily[source]=[dict(vision_no_pkg=i==5,id=i+1,app_name="Demo"+str(i),package_name="" if i>=4 else "com.Demo.game"+str(i),
+            icon_url="https://apkvision.org/demo.png" if i>=4 else "",detail_url="https://apkvision.org/game/"+str(i))]
     def handle(route):
         path=urlsplit(route.request.url).path
         if path=="/":return route.fulfill(path=dist/"index.html",content_type="text/html")
@@ -361,12 +361,12 @@ def test_daily_cached_art_and_pending_labels():
             page=b.new_page(viewport=dict(width=1560,height=1100))
             page.route("**/*",handle)
             page.goto("http://127.0.0.1:8000/")
-            for i in range(7):
+            for i in range(6):
                 page.locator(".catalog nav button").nth(i+2).click()
                 page.wait_for_function("i=>document.querySelector('.game .name')?.textContent==='Demo'+i && document.querySelector('.game img')?.naturalWidth===48",arg=i,timeout=6000)
-                if i<5:assert page.locator(".game img").first.get_attribute("src").startswith("data:image/")
-                if i>=5:assert page.locator(".game .pkg").first.evaluate("el=>parseFloat(getComputedStyle(el).fontSize)")>=16
-                assert (page.locator(".game .pkg").first.inner_text()=="玩家移植（port）")== (i==6)
+                if i<4:assert page.locator(".game img").first.get_attribute("src").startswith("data:image/")
+                if i>=4:assert page.locator(".game .pkg").first.evaluate("el=>parseFloat(getComputedStyle(el).fontSize)")>=16
+                assert (page.locator(".game .pkg").first.inner_text()=="玩家移植（port）")== (i==5)
 
             page.get_by_text("图标统计与补全",exact=True).first.click()
             page.wait_for_function("Array.from(document.querySelectorAll('.el-dialog')).some(d=>d.innerText.includes('100.0% (1/1)'))",timeout=6000)

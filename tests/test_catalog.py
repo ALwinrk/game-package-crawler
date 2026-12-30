@@ -94,22 +94,22 @@ async def test_preserve_and_recover(tempdb, monkeypatch):
 
     monkeypatch.setattr(t, "enrich", noop)
     monkeypatch.setattr(t, "_fetch_page", valid)
-    await t.update_once(True, ["apkcombo"])
-    assert t.STATUS["apkcombo"]["new"] == 2
+    await t.update_once(True, ["apkcombo_trending"])
+    assert t.STATUS["apkcombo_trending"]["new"] == 2
     monkeypatch.setattr(t, "_fetch_page", blocked)
     for _ in range(3):
-        await t.update_once(False, ["apkcombo"])
-    assert await t.is_circuit_open("apkcombo")
-    assert len(t._load_existing_packages("apkcombo")) == 2
+        await t.update_once(False, ["apkcombo_trending"])
+    assert await t.is_circuit_open("apkcombo_trending")
+    assert len(t._load_existing_packages("apkcombo_trending")) == 2
     monkeypatch.setattr(t, "_fetch_page", valid)
-    await t.update_once(True, ["apkcombo"])
-    assert await t.is_circuit_open("apkcombo")
+    await t.update_once(True, ["apkcombo_trending"])
+    assert await t.is_circuit_open("apkcombo_trending")
     assert await t.is_circuit_open("apkcombo_new")
     with db.get_connection() as c:
         c.execute("UPDATE daily_updates_circuit_breaker SET open_until='2000-01-01T00:00:00'")
-    await t.update_once(True, ["apkcombo"])
-    assert not await t.is_circuit_open("apkcombo")
-    assert t.STATUS["apkcombo"]["new"] == 0
+    await t.update_once(True, ["apkcombo_trending"])
+    assert not await t.is_circuit_open("apkcombo_trending")
+    assert t.STATUS["apkcombo_trending"]["new"] == 0
 
 
 @pytest.mark.asyncio
@@ -193,3 +193,34 @@ def test_lazy_card_artwork():
         <img src="/placeholder.png"><picture><source data-srcset="//apkcombo.com/img/demo.webp 1x, /big.webp 2x">
         <img src="data:image/png;base64,abcd"></picture></a>"""
     assert listings(html,"combo")[0]["icon_url"]=="https://apkcombo.com/img/demo.webp"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", t.VISION)
+async def test_three_beijing_dates(tempdb, source, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from backend.api.routes import _daily_snapshot
+    from backend import artwork
+    monkeypatch.setattr(artwork, "cached", lambda p:False)
+    c = db.get_connection()
+    days = [c.execute("SELECT date('now','+8 hours',?)",(f"-{i} days",)).fetchone()[0] for i in range(4)]
+    def row(i, day):
+        return dict(app_name=str(i), package_name=f"org.demo.g{i}", detail_url=f"https://apkvision.org/games/{i}/",updated_at=day)
+    for start in range(0, 510, 170):
+        await t.save_incremental(source, [row(i,days[i%3]) for i in range(start,start+170)])
+    await t.save_updates(source,[row(510,None),row(511,days[3])])
+    response = _daily_snapshot(SimpleNamespace(headers={}),source,60)
+    items = json.loads(response.body)[source]
+    assert {i["app_name"] for i in items} == {str(i) for i in range(511)}
+
+@pytest.mark.asyncio
+async def test_retired_combo(tempdb, monkeypatch):
+    from backend.api.routes import _parse_sources
+    from fastapi import HTTPException
+    assert t.SOURCES[:2] == t.VISION
+    assert "apkcombo" not in t.SOURCES and not list(t.endpoints("apkcombo"))
+    assert _parse_sources({"sources":["apkcombo","apkcombo_new"]}) == ["apkcombo_new"]
+    with pytest.raises(HTTPException):
+        _parse_sources({"sources":["apkcombo"]})
+    await t.update_once(True,["apkcombo"])
+    assert not t.STATUS

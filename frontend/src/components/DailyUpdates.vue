@@ -4,7 +4,7 @@
       <div><h2>实时更新</h2><span class="stamp">{{lastFetchedAt ? '上次检查 '+lastFetchedAt : '等待首次检查'}}</span></div>
       <div class="actions">
         <el-popover placement="bottom" :width="215" trigger="click">
-          <template #reference><el-button>采集源 {{selectedSources.length}} / 7</el-button></template>
+          <template #reference><el-button>采集源 {{selectedSources.length}} / {{allSources.length}}</el-button></template>
           <el-button text @click="selectAllSources">全选</el-button>
           <el-button text @click="clearSources">清空</el-button>
           <el-checkbox-group v-model="selectedSources" @change="persistSources">
@@ -50,7 +50,7 @@
       <p>在 chrome://extensions 开启开发者模式，加载 ChromeExtension 文件夹。复制配对码后粘贴到扩展并保存。请勿分享配对码。</p>
       <el-button v-if="chrome.connected" @click="pairChrome">复制配对码</el-button>
       <label>导入 Pure 中文榜单 <input type="file" accept=".html,.htm" @change="importList($event,true)"></label>
-      <label><select v-model="comboTab"><option value="popular">Combo 热门</option><option value="trending">Combo 更新</option></select> <input type="file" accept=".html,.htm" @change="importList($event)"></label>
+      <label>Combo 更新 <input type="file" accept=".html,.htm" @change="importList($event)"></label>
     </div>
       <div v-if="showStatus" class="collect-status">
         <div v-for="s in allSources" :key="s.value">
@@ -78,6 +78,7 @@
         <el-option label="首次发现从新到旧" value="seen" />
       </el-select>
       <button v-if="sourceSelected" class="layout archive" @click="archive=!archive">{{archive?'返回概览':'浏览库存'}}</button>
+      <span v-if="!archive && activeSource.startsWith('apkvision_')" title="按网站更新日期，缺日期时采用本地采集日期">近三天 · 北京时间</span>
       <span>{{archive?total:visible.length}} 款</span>
       <button class="layout" @click="single=!single">{{single?'自适应布局':'切换单列'}}</button>
     </div>
@@ -140,7 +141,6 @@ interface DailyData {
   apkpure_intl: GameItem[]
   apkcombo_new: GameItem[]
   apkpure: GameItem[]
-  apkcombo: GameItem[]
   apkcombo_trending: GameItem[]
   apkvision_updated: GameItem[]
   apkvision_new: GameItem[]
@@ -156,7 +156,6 @@ const allSources = [
   { value: 'apkpure', label: 'APKPure 中文' },
   { value: 'apkpure_intl', label: 'APKPure 国际' },
   { value: 'apkcombo_new', label: 'APKCombo 最新发布' },
-  { value: 'apkcombo', label: 'APKCombo 热门' },
   { value: 'apkcombo_trending', label: 'APKCombo 最新更新' },
   { value: 'apkvision_updated', label: 'APKVision 最近更新' },
   { value: 'apkvision_new', label: 'APKVision 新游戏' },
@@ -164,7 +163,7 @@ const allSources = [
 const STORAGE_KEY = 'daily_sources_410'
 const savedSources = localStorage.getItem(STORAGE_KEY)
 const selectedSources = ref<string[]>(
-  savedSources ? JSON.parse(savedSources) : allSources.map(s => s.value)
+  savedSources ? JSON.parse(savedSources).filter((id:string)=>allSources.some(s=>s.value===id)) : allSources.map(s => s.value)
 )
 
 function persistSources() {
@@ -181,7 +180,7 @@ function clearSources() {
   persistSources()
 }
 const data = shallowRef<DailyData>({
-  apkpure_intl: [], apkcombo_new: [], apkpure: [], apkcombo: [], apkcombo_trending: [],
+  apkpure_intl: [], apkcombo_new: [], apkpure: [], apkcombo_trending: [],
   apkvision_updated: [], apkvision_new: [],
   poll_interval: 300
 })
@@ -472,7 +471,6 @@ watch([term,activeSource,order,archive],()=>{page.value=1;stored.value=[]})
 watch([term,activeSource,order,archive,page],loadArchive,{flush:'post'})
 watch([term,activeSource,order,archive,page,columns,virtual],()=>{scrollTop.value=0;if(viewport.value)viewport.value.scrollTop=0})
 function copyPackage(pkg:string){ctxMenu.pkg=pkg;copyPkg()}
-const comboTab = ref('popular')
 async function importList(event: Event, pure = false) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -480,7 +478,7 @@ async function importList(event: Event, pure = false) {
   input.value = ''
   const body = new FormData()
   body.append('file', file)
-  const source = pure ? 'apkpure' : comboTab.value === 'popular' ? 'apkcombo' : 'apkcombo_trending'
+  const source = pure ? 'apkpure' : 'apkcombo_trending'
   try {
     const res = await fetch(`${store.apiBase}/api/daily-updates/import-html?source=${source}`, {method:'POST',body})
     const json = await res.json()

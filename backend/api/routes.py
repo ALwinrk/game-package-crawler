@@ -56,7 +56,7 @@ async def test_proxy():
         if bridge.paired.exists() and name in ("APKPure","APKPure 国际","APKCombo"):
             try:
                 _,html=await bridge.load(url,"list")
-                storefront.section(html,"apkcombo" if name=="APKCombo" else "apkpure")
+                storefront.section(html,"apkcombo_new" if name=="APKCombo" else "apkpure")
                 return name,"Chrome 扩展正常"
             except Exception as exc:
                 return name,str(exc)[:100] or "超时"
@@ -673,7 +673,8 @@ def _daily_snapshot(
     limit: int = Query(20),
 ):
     """获取 APKPure/APKCombo/APKVision 最近更新游戏列表, 支持条件请求."""
-    from backend.cron.update_tracker import get_last_modified
+    from backend.cron.update_tracker import get_last_modified, VISION, VISION_WINDOW, VISION_DAY, SOURCES
+    from datetime import datetime, timezone
     from backend.db.database import get_connection as _get_conn
 
     # 条件请求 (RFC 7231)
@@ -682,7 +683,8 @@ def _daily_snapshot(
     if if_modified_since and last_mod:
         try:
             client_time = parsedate_to_datetime(if_modified_since)
-            if client_time >= last_mod.replace(microsecond=0):
+            midnight = datetime.now(timezone(timedelta(hours=8))).replace(hour=0,minute=0,second=0,microsecond=0)
+            if client_time >= max(midnight,last_mod.replace(microsecond=0)):
                 return Response(status_code=304)
         except (ValueError, TypeError, LookupError):
             pass
@@ -699,28 +701,27 @@ def _daily_snapshot(
     # v3.4: 每个源使用独立的展示上限
     _display_limits = {
         "apkpure": getattr(settings, "apkpure_display_limit", 90),
-        "apkcombo": getattr(settings, "apkcombo_display_limit", 60),
         "apkcombo_trending": getattr(settings, "apkcombo_trending_display_limit", 90),
-        "apkvision_updated": getattr(settings, "apkvision_display_limit", 40),
-        "apkvision_new": getattr(settings, "apkvision_new_display_limit", 40),
     }
 
     conn = _get_conn()
     try:
         result: dict = {}
-        for src in ("apkpure", "apkpure_intl", "apkcombo_new", "apkcombo", "apkcombo_trending", "apkvision_updated", "apkvision_new"):
+        for src in SOURCES:
             if source and source != src:
                 continue
             src_limit = max(1,min(500,_display_limits.get(src, limit)))
+            recent = f"AND {VISION_WINDOW} " if src in VISION else ""
+            order = VISION_DAY if src in VISION else "COALESCE(updated_at, date(fetched_at))"
             sql = (
                 "SELECT id, app_name, icon_url, detail_url, package_name, vision_no_pkg, "
                 "download_count, version_name, version_code, updated_at, "
                 "(SELECT first_seen FROM discoveries WHERE pkg=package_name) AS discovered, "
                 "(SELECT count(*) FROM panel_history h WHERE h.pkg=package_name AND h.source=daily_updates.source) AS versions "
                 "FROM daily_updates WHERE source = ? "
-                "ORDER BY COALESCE(updated_at, date(fetched_at)) DESC, id DESC LIMIT ?"
+                f"{recent}ORDER BY {order} DESC, id DESC LIMIT ?"
             )
-            rows = conn.execute(sql, (src, src_limit)).fetchall()
+            rows = conn.execute(sql, (src, -1 if src in VISION else src_limit)).fetchall()
             result[src] = [
                 {
                     "app_name": r["app_name"],
@@ -749,21 +750,22 @@ def _daily_snapshot(
 
     headers = {}
     if last_mod:
-        headers["Last-Modified"] = format_datetime(last_mod, usegmt=True)
+        midnight = datetime.now(timezone(timedelta(hours=8))).replace(hour=0,minute=0,second=0,microsecond=0)
+        headers["Last-Modified"] = format_datetime(max(last_mod,midnight.astimezone(timezone.utc)), usegmt=True)
     return JSONResponse(content=result, headers=headers)
 
 
 # ── 刷新状态 (v3.5: fire-and-forget / v3.6: per-source 锁定) ──
 _refreshing_sources: set[str] = set()
 _refresh_lock = asyncio.Lock()
-_ALL_SOURCES = {"apkpure", "apkpure_intl", "apkcombo_new", "apkcombo", "apkcombo_trending", "apkvision_updated", "apkvision_new"}
+from backend.cron.update_tracker import SOURCES as _ALL_SOURCES
 
 
 @router.post("/daily-updates/refresh")
 async def trigger_daily_refresh(body: dict[str, Any] | None = None):
     """v3.6 fire-and-forget: 立即返回, 后台全量刷新.
 
-    可选 body: {"sources": ["apkpure", "apkcombo"]} — 仅刷新指定源
+    可选 body: {"sources": ["apkpure", "apkcombo_new"]} — 仅刷新指定源
     """
     global _refreshing_sources
     from backend.cron.update_tracker import update_once
@@ -796,7 +798,7 @@ async def trigger_daily_refresh(body: dict[str, Any] | None = None):
 async def trigger_incremental_refresh(body: dict[str, Any] | None = None):
     """v3.6 fire-and-forget: 立即返回, 后台增量刷新.
 
-    可选 body: {"sources": ["apkpure", "apkcombo"]} — 仅刷新指定源
+    可选 body: {"sources": ["apkpure", "apkcombo_new"]} — 仅刷新指定源
     """
     global _refreshing_sources
     from backend.cron.update_tracker import update_once
@@ -842,6 +844,8 @@ def _parse_sources(body: dict[str, Any] | None) -> list[str]:
         sources = [s for s in body["sources"] if s in _ALL_SOURCES]
         if sources:
             return sources
+        if body["sources"]:
+            raise HTTPException(422,"所选栏目已停用或不存在")
     return list(_ALL_SOURCES)
 
 
@@ -956,7 +960,7 @@ async def import_combo(file: UploadFile = File(...), source: str = "apkcombo_tre
     """仅解析本地列表快照，不执行脚本、不请求页面中的链接。"""
     from backend.cron import update_tracker as tracker
     from datetime import datetime, timezone
-    if source not in ("apkpure", "apkcombo", "apkcombo_trending"):
+    if source not in ("apkpure", "apkcombo_trending"):
         raise HTTPException(400, "仅支持 APKPure 和 APKCombo 列表")
     raw = await file.read(5_000_001)
     if len(raw) > 5_000_000:

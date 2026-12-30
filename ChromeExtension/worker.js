@@ -42,6 +42,7 @@ function readPage(kind,origin,withIcons=false){
  if(kind==='search'&&!document.querySelector('.apk-list a.apk-item,.akx-results .akx-row,.search-no-result,.akx-empty'))return null
  const parts=[]
  for(const node of nodes){
+  if(kind==="list" && origin==="https://apkcombo.com" && node.matches("section.ak-sec") && !/^(最新发布|New Releases)/.test(node.querySelector("h2,h3")?.textContent.trim()||""))continue
   const copy=node.cloneNode(true)
   const originals=node.querySelectorAll('img')
   copy.querySelectorAll('img').forEach((img,i)=>{

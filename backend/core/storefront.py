@@ -305,15 +305,8 @@ def section(html, source):
             if (
                 source == "apkcombo_new"
                 and heading.startswith(("最新发布", "New Releases"))
-            ) or (
-                source == "apkcombo"
-                and heading.startswith(
-                    ("下载量最高", "本周热门", "Top Downloads", "Trending")
-                )
             ):
                 cards.extend(sec.select("a.ak-tile"))
-        if source == "apkcombo":
-            cards.extend(soup.select("main a.nu-category-app"))
     if not cards:
         raise ValueError("未找到对应游戏区块")
     return "<main>" + "".join(map(str, cards)) + "</main>"
@@ -336,6 +329,8 @@ async def shared_page(url, rank):
 
 
 async def panel(source, stats, full):
+    if source == "apkcombo":
+        raise ValueError("栏目已停用")
     import time
     from backend.cron.update_tracker import parse_rows, APKPURE_CATEGORIES, get_settings
 

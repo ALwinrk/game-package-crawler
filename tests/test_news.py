@@ -369,7 +369,7 @@ async def test_shared_artwork_451(db,monkeypatch):
     local=sqlite3.connect(":memory:",check_same_thread=False)
     local.execute("CREATE TABLE daily_updates(id,source,package_name,detail_url,icon_url,fetched_at)")
     local.executemany("INSERT INTO daily_updates VALUES(?,?,?,?,?,1)",[
-        (1,"apkcombo","org.Game","","https://apkcombo.com/1.png"),
+        (1,"apkcombo_new","org.Game","","https://apkcombo.com/1.png"),
         (2,"apkpure","org.game","","https://image-eo.winudf.com/2.png"),
         (3,"apkvision_new","@url","url","https://apkvision.org/3.png")])
     monkeypatch.setattr(a,"get_connection",lambda:local)

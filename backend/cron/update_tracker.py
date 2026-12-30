@@ -350,27 +350,21 @@ def endpoints(source, limited=False):
         for cat in cats:
             for lang in ("cn/", ""):
                 yield "pure", f"https://apkpure.net/{lang}ranking/latest-updated-{cat}"
-    elif source == "apkcombo":
-        yield "combo", "https://apkcombo.com/zh/category/game/"
     elif source == "apkcombo_trending":
         base = "https://apkcombo.com/zh/category/game/latest-updates/"
         for page in range(1, 1 + max(1, get_settings().daily_updates_pages)):
             yield "combo", base if page == 1 else f"{base}?page={page}"
-    else:
+    elif source in VISION:
         yield "vision", "https://apkvision.org/" + (
             "updated/" if source == "apkvision_updated" else "games/"
         )
 
 
-SOURCES = (
-    "apkpure",
-    "apkpure_intl",
-    "apkcombo_new",
-    "apkcombo",
-    "apkcombo_trending",
-    "apkvision_updated",
-    "apkvision_new",
-)
+VISION = ("apkvision_updated", "apkvision_new")
+SOURCES = (*VISION, "apkpure", "apkpure_intl", "apkcombo_new", "apkcombo_trending")
+# Site dates are calendar days. SQLite fetched_at is UTC.
+VISION_DAY = "COALESCE(date(updated_at),date(fetched_at,'+8 hours'))"
+VISION_WINDOW = f"{VISION_DAY} BETWEEN date('now','+8 hours','-2 days') AND date('now','+8 hours')"
 STATUS = {}
 LOCKS = {s: asyncio.Lock() for s in SOURCES}
 
@@ -386,6 +380,8 @@ async def vision_front():
 
 
 async def collect(source, stats, full_refresh=False):
+    if source not in SOURCES:
+        raise ValueError("未知或停用的栏目")
     if source.startswith(("apkpure","apkcombo")) and (bridge.paired.exists() or source in ("apkpure_intl","apkcombo_new")):
         return await storefront.panel(source,stats,full_refresh)
     stats["method"]="内置 Chromium" if source.startswith("apkcombo") else "HTTP"
@@ -420,6 +416,8 @@ async def collect(source, stats, full_refresh=False):
         except Exception as exc:
             errors.append(str(exc)[:100])
             logger.warning("{} {} {}", source, url, exc)
+            if isinstance(exc, PermissionError):
+                raise
             if (
                 isinstance(exc, (PermissionError, ConnectionError, TimeoutError))
                 or source == "apkcombo_trending"
@@ -428,7 +426,7 @@ async def collect(source, stats, full_refresh=False):
         if bridge.automatic.get(): break
         if site in ("pure", "combo"):
             await asyncio.sleep(1.25)
-    if source.startswith("apkvision") and (not successes or any(not r["version_name"] for r in rows.values())):
+    if source in VISION and not any(re.search("403|429|验证|受限|拒绝",e) for e in errors) and (not successes or any(not r["version_name"] for r in rows.values())):
         try:
             cards=vision_home(await vision_front(),source)
             if cards:
@@ -526,10 +524,7 @@ async def save_incremental(source: str, items: list[dict]) -> None:
     settings = get_settings()
     _source_max_map = {
         "apkpure": "apkpure_display_limit",
-        "apkcombo": "apkcombo_display_limit",
         "apkcombo_trending": "apkcombo_trending_display_limit",
-        "apkvision_updated": "apkvision_display_limit",
-        "apkvision_new": "apkvision_new_display_limit",
     }
     max_items = max(
         settings.panel_max_items,
@@ -601,9 +596,11 @@ async def save_incremental(source: str, items: list[dict]) -> None:
                     conn.execute("""UPDATE OR IGNORE daily_updates SET package_name=?,vision_no_pkg=0
                         WHERE source IN ('apkvision_new','apkvision_updated') AND detail_url=? AND package_name LIKE '@%'""",
                         (item["package_name"],item["detail_url"]))
+            # Preserve the existing archive allowance plus every recent Vision row.
+            protect = f"AND NOT ({VISION_WINDOW})" if source in VISION else ""
             conn.execute(
-                """
-                DELETE FROM daily_updates WHERE source = ? AND id NOT IN (
+                f"""
+                DELETE FROM daily_updates WHERE source = ? {protect} AND id NOT IN (
                     SELECT id FROM daily_updates WHERE source = ?
                     ORDER BY COALESCE(updated_at, date(fetched_at)) DESC, id DESC LIMIT ?
                 )
@@ -625,6 +622,8 @@ async def save_incremental(source: str, items: list[dict]) -> None:
 
 async def save_updates(source: str, items: list[dict]) -> None:
     """全量入库 — 先删后插 (用于手动刷新或首次加载)."""
+    if source in VISION:
+        return await save_incremental(source, items)
     valid = items
     if not valid:
         logger.warning("{} no items with real dates, skipping save", source)
