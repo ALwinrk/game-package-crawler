@@ -104,6 +104,7 @@ def init_db() -> None:
     """)
     # v2.8.2: 兼容旧表 — 新增列
     for col, col_type in [
+        ("vision_no_pkg","INTEGER NOT NULL DEFAULT 0"),
         ("icon_url", "TEXT DEFAULT ''"),
         ("detail_url", "TEXT DEFAULT ''"),
         ("download_count", "TEXT DEFAULT ''"),
@@ -143,14 +144,14 @@ def init_db() -> None:
         SELECT package_name,min(fetched_at) FROM daily_updates WHERE package_name NOT LIKE '@%' GROUP BY package_name;
         CREATE TABLE IF NOT EXISTS panel_history(source TEXT,pkg TEXT,version TEXT,seen TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(source,pkg,version));
     """)
-    from backend.core.catalog import known_vision,vision_key
+    from backend.core.catalog import vision_key
     links={}
     for link,pkg in conn.execute("SELECT detail_url,package_name FROM daily_updates WHERE source IN ('apkvision_new','apkvision_updated') AND package_name NOT LIKE '@%' AND package_name!=''"):
         key=vision_key(link)
         if key:links.setdefault(key,set()).add(pkg)
     for item,link in conn.execute("SELECT id,detail_url FROM daily_updates WHERE source IN ('apkvision_new','apkvision_updated') AND package_name LIKE '@%'").fetchall():
         matches=links.get(vision_key(link),set())
-        pkg=known_vision(link) or (next(iter(matches)) if len(matches)==1 else "")
+        pkg=(next(iter(matches)) if len(matches)==1 else "")
         if pkg:
             conn.execute("UPDATE OR IGNORE daily_updates SET package_name=? WHERE id=?",(pkg,item))
     # Remove only dates accidentally saved as Vision versions by earlier releases.

@@ -318,8 +318,45 @@ def limited(text):
     return any(x in text for x in ("HTTP 401","HTTP 403","HTTP 429"))
 
 
+RSS={GNN:"https://gnn.gamer.com.tw/rss_utf8.xml",GM:"https://www.gematsu.com/feed"}
+
+
+def subscription_sites():
+    with hot.db() as c:
+        return {s for s in RSS if c.execute(
+            """SELECT 1 FROM news_guard WHERE site=? AND strikes>0
+            UNION ALL SELECT 1 FROM news_runs WHERE site=? AND mode='RSS' LIMIT 1""",(s,s)).fetchone()}
+
+
+def rss_articles(site,text):
+    from lxml import etree
+    if re.search(r"<!DOCTYPE|<!ENTITY",text,re.I):raise ValueError("订阅格式无效")
+    tree=etree.fromstring(text.encode("utf8"),etree.XMLParser(resolve_entities=False,no_network=True,load_dtd=False,encoding="utf-8"))
+    result={}
+    for node in tree.xpath("//*[local-name()='item' or local-name()='entry']"):
+        def field(tag):
+            return "".join(node.xpath("./*[local-name()=$tag]//text()",tag=tag)).strip()
+        url=field("link") or next(iter(node.xpath("./*[local-name()='link']/@href")),"")
+        link=urlsplit(urljoin(RSS[site],url))
+        if link.netloc!=SITES[site] or link.scheme not in ("http","https"):continue
+        if site==GNN:
+            ident=parse_qs(link.query).get("sn",[""])[0]
+            if not ident.isdigit() or not link.path.endswith("/detail.php"):continue
+            url="https://"+SITES[site]+"/detail.php?sn="+ident
+        else:
+            if not re.match(r"^/20[0-9]{2}/[0-9]{2}/[^/]+",link.path):continue
+            url="https://"+SITES[site]+link.path
+        title=field("title")
+        if not title:continue
+        body=field("encoded") or field("description") or field("summary") or field("content")
+        summary=BeautifulSoup(body,"html.parser").get_text(" ",strip=True)[:5000]+" "+field("category")
+        result[url]=Article(url,title,summary,bool(re.search(MOBILE,title+" "+summary,re.I)))
+    return result
+
+
 async def scan(selected=None):
     history, backlog = await asyncio.to_thread(cache)
+    subscriptions=await asyncio.to_thread(subscription_sites)
     report = Report()
     renderer = Renderer()
     loop = asyncio.get_running_loop()
@@ -372,7 +409,18 @@ async def scan(selected=None):
                         except Exception as exc:
                             stop_on(exc)
                             issues.append("试运营 " + issue(exc))
-                    for i in range(1, 5):
+                    if site in subscriptions:
+                        modes={"RSS"}
+                        stats["stop"]="订阅最新条目（非完整专栏）"
+                        try:
+                            xml=await get(client,RSS[site])
+                            found=await asyncio.to_thread(rss_articles,site,xml)
+                            if found:stats["pages"]=1
+                            else:issues.append("订阅未识别到新闻条目")
+                        except Exception as exc:
+                            stop_on(exc)
+                            issues.append("订阅读取失败 "+issue(exc))
+                    for i in (() if site in subscriptions else range(1, 5)):
                         if stopped:break
                         url = root + path.format(i)
                         if site == PG and i == 1:
@@ -491,12 +539,14 @@ async def scan(selected=None):
                     candidates.sort(
                         key=lambda a: (not a.mobile, bool(classify(a.title, a.summary)))
                     )
+                    if site in subscriptions:candidates=[]
                     for a in candidates:
                         pending[a.url] = (a, 0, stats["baseline"])
                     batch = (
                         candidates[:5]
                         + [a for a, _, _ in pending.values() if a not in candidates[:5]]
                     )[:8]
+                    if site in subscriptions:batch=[]
                     bodies={}
                     for a in batch:
                         if stopped:break
@@ -519,7 +569,7 @@ async def scan(selected=None):
                         body,pkg,play,official = bodies.get(a.url) or ("","","","")
                         if play or official:report.destinations[a.url]=(play,official)
                         if (
-                            a.url in pending
+                            site not in subscriptions and a.url in pending
                             and a.url not in bodies
                             and classify(a.title, a.summary) is None
                         ):
@@ -529,7 +579,7 @@ async def scan(selected=None):
                 except Exception as exc:
                     issues.append(issue(exc))
                 if not stats["pages"]:
-                    issues.append("未读取专栏")
+                    if site not in subscriptions:issues.append("未读取专栏")
                 if not found:
                     issues.append("未取得列表")
                 report[site] = (

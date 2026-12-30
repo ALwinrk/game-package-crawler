@@ -340,7 +340,7 @@ def test_daily_cached_art_and_pending_labels():
     if not (dist/"index.html").exists():pytest.skip("build frontend")
     daily={}
     for i,source in enumerate(("apkpure","apkpure_intl","apkcombo_new","apkcombo","apkcombo_trending","apkvision_updated","apkvision_new")):
-        daily[source]=[dict(id=i+1,app_name="Demo"+str(i),package_name="" if i>=5 else "com.Demo.game"+str(i),
+        daily[source]=[dict(vision_no_pkg=i==6,id=i+1,app_name="Demo"+str(i),package_name="" if i>=5 else "com.Demo.game"+str(i),
             icon_url="https://apkvision.org/demo.png" if i>=5 else "",detail_url="https://apkvision.org/game/"+str(i))]
     def handle(route):
         path=urlsplit(route.request.url).path
@@ -360,7 +360,7 @@ def test_daily_cached_art_and_pending_labels():
             for i in range(7):
                 page.locator(".catalog nav button").nth(i+2).click()
                 page.wait_for_function("i=>document.querySelector('.game .name')?.textContent==='Demo'+i && document.querySelector('.game img')?.naturalWidth===48",arg=i,timeout=6000)
-                assert (page.locator(".game .pkg").first.inner_text()=="玩家移植（port）")== (i>=5)
+                assert (page.locator(".game .pkg").first.inner_text()=="玩家移植（port）")== (i==6)
 
             page.get_by_text("图标统计与补全",exact=True).first.click()
             page.wait_for_function("Array.from(document.querySelectorAll('.el-dialog')).some(d=>d.innerText.includes('100.0% (1/1)'))",timeout=6000)
@@ -391,9 +391,11 @@ def test_reserve_exclusions_452(isolated):
         assert [tuple(r) for r in c.execute("SELECT pkg,n,res FROM games")]==[("com.Game.Pubg",120,1)]
 
 
-def test_vision_452():
-    from backend.core.catalog import known_vision,vision_key
-    url="https://apkvision.org/games/racing/ala-mobile-gp-29888/"
-    assert known_vision(url+"?x=1")=="com.Vince.AlamobileFormula"
-    assert not known_vision(url.replace("29888","29887"))
-    assert not vision_key(url.replace("apkvision.org","example.com"))
+def test_vision_evidence():
+    from bs4 import BeautifulSoup
+    from backend.core.catalog import vision_package,vision_checked_empty
+    soup=lambda h:BeautifulSoup(h,"html.parser")
+    assert not vision_checked_empty(soup("<h1>Not available</h1>"))
+    assert vision_checked_empty(soup('<h1>Sample</h1><div class="apk-version-number">1.0</div>'))
+    page=soup("<h1>Sample</h1><table><tr><td>Package name</td><td>com.Demo.Racing</td></tr></table>")
+    assert vision_package(page)=="com.Demo.Racing" and not vision_checked_empty(page)

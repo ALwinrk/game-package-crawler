@@ -92,7 +92,7 @@
           <a v-if="row.detail_url" :href="row.detail_url" target="_blank" rel="noopener noreferrer" class="name">{{row.app_name}}</a>
           <span v-else class="name">{{row.app_name}}</span>
           <button v-if="row.package_name" class="pkg" title="点击复制包名" @click="copyPackage(row.package_name)" @contextmenu.prevent="onContextMenu($event,row.package_name)">{{row.package_name}}</button>
-          <span v-else-if="row.port" class="pkg port" title="APKVision 未确认包名，按规则标记">玩家移植（port）</span>
+          <span v-else-if="row.port" class="pkg port" title="APKVision 详情未提供包名，按规则标记">玩家移植（port）</span>
           <span v-else class="pkg">包名待确认</span>
           <small v-if="row.sources" class="source">{{row.sources}}</small>
         </div>
@@ -124,6 +124,7 @@ interface GameItem {
   versions?: number
   app_name: string
   local_icon?: boolean
+  vision_no_pkg?: boolean | number
   icon_url: string
   detail_url: string
   package_name: string
@@ -233,7 +234,7 @@ function normalize(row:GameItem,source:string){
   const stamp=Number.isFinite(parsed)&&parsed<=clock.value&&parsed>=Date.UTC(2008,0,1)?parsed:0
   const d=new Date(stamp)
   const seen=stamp?[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'):''
-  return {...row,port:!row.package_name && source.startsWith("apkvision_"),date:siteDate(row.updated_at),seen,stamp}
+  return {...row,vision:source.startsWith("apkvision_"),port:!row.package_name && !!row.vision_no_pkg && source.startsWith("apkvision_"),date:siteDate(row.updated_at),seen,stamp}
 }
 type Entry=ReturnType<typeof normalize>
 type Detail={id:number,source:string,key:string,reason:string,fillable:boolean}
@@ -360,7 +361,7 @@ function failedIcon(e:Event){
 }
 function iconFor(row:Entry){
   const pkg=row.package_name?.trim()
-  if(row.port && row.id && /^https:\/\/([\w-]+\.)*apkvision\.org\//i.test(row.icon_url)){
+  if(row.vision && !pkg && row.id && /^https:\/\/([\w-]+\.)*apkvision\.org\//i.test(row.icon_url)){
     const pending=new URL('/api/artwork/pending/'+row.id,location.origin).href
     return failedIcons.has(pending)?'':pending
   }

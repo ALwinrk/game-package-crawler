@@ -210,7 +210,7 @@ def listings(html, site):
             version = label(card.select_one(".info-sdk")).split(" by ")[0]
         listed_date = label(card.select_one(".apk-date,time,.update-date"))
         if site == "vision":
-            pkg=vision_package(card) or known_vision(url) or pkg
+            pkg=vision_package(card) or pkg
             for field in card.select(
                 ".mainb-cat,.main-news-cat,.apk-games-card__version,.version,time"
             ):
@@ -276,12 +276,23 @@ def vision_key(url):
     return u.path.rstrip("/")
 
 
-def known_vision(url):
-    # Confirmed Google Play ID for this exact listing only.
-    return {"/games/racing/ala-mobile-gp-29888":"com.Vince.AlamobileFormula"}.get(vision_key(url),"")
+def vision_checked_empty(soup):
+    # A list omission, error page or partial response is not evidence of a port.
+    if soup.select_one("#challenge-form,#challenge-running,.g-recaptcha"):return False
+    if not soup.select_one("h1") or not soup.select_one(".appinfo, .appinfo-table, .apk-version-number, .appinfo-package, table tr, .apk-download"):return False
+    return not vision_package(soup)
 
 
 def vision_package(soup):
+    for node in [soup,*soup.select("[data-package],[data-pkg],[data-package-name],[itemprop=identifier]")]:
+        for attr in ("data-package","data-pkg","data-package-name","content"):
+            value=(node.get(attr) or "").strip()
+            if PACKAGE.fullmatch(value):return value
+    for tr in soup.select("tr"):
+        cells=tr.select("th,td")
+        if len(cells)>=2 and re.fullmatch(r"(?:package(?: name| id)?|application id|包名|软件包名称)[:：]?",label(cells[0]),re.I):
+            value=label(cells[1])
+            if PACKAGE.fullmatch(value):return value
     for el in soup.select(
         ".appinfo-package-name,.appinfo-package td,[data-package-name]"
     ):

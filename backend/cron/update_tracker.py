@@ -310,6 +310,8 @@ async def enrich(row, site):
         soup = BeautifulSoup(html, "html.parser")
         meta = metadata(soup)
         if site == "vision":
+            from backend.core.catalog import vision_checked_empty
+            row["vision_no_pkg"]=vision_checked_empty(soup)
             row["package_name"] = vision_package(soup) or row.get("package_name","")
             row["version_name"]=vision_detail_version(soup) or row["version_name"]
             img=soup.select_one('meta[property="og:image"][content]')
@@ -433,7 +435,7 @@ async def collect(source, stats, full_refresh=False):
                 for item in parse_rows(cards,"vision"):
                     key=item["detail_url"]
                     if key in rows:
-                        for attr in ("version_name","icon_url"):
+                        for attr in ("version_name","icon_url","package_name"):
                             rows[key][attr]=rows[key].get(attr) or item[attr]
                     else:
                         rows[key]=item
@@ -593,6 +595,12 @@ async def save_incremental(source: str, items: list[dict]) -> None:
                         item["updated_at"],
                     ),
                 )
+                if source.startswith("apkvision") and item.get("vision_no_pkg") and item["package_name"].startswith("@"):
+                    conn.execute("UPDATE daily_updates SET vision_no_pkg=1 WHERE source=? AND package_name=? AND vision_no_pkg=0",(source,item["package_name"]))
+                elif source.startswith("apkvision") and not item["package_name"].startswith("@"):
+                    conn.execute("""UPDATE OR IGNORE daily_updates SET package_name=?,vision_no_pkg=0
+                        WHERE source IN ('apkvision_new','apkvision_updated') AND detail_url=? AND package_name LIKE '@%'""",
+                        (item["package_name"],item["detail_url"]))
             conn.execute(
                 """
                 DELETE FROM daily_updates WHERE source = ? AND id NOT IN (
@@ -657,6 +665,12 @@ async def save_updates(source: str, items: list[dict]) -> None:
                         item["updated_at"],
                     ),
                 )
+                if source.startswith("apkvision") and item.get("vision_no_pkg") and item["package_name"].startswith("@"):
+                    conn.execute("UPDATE daily_updates SET vision_no_pkg=1 WHERE source=? AND package_name=? AND vision_no_pkg=0",(source,item["package_name"]))
+                elif source.startswith("apkvision") and not item["package_name"].startswith("@"):
+                    conn.execute("""UPDATE OR IGNORE daily_updates SET package_name=?,vision_no_pkg=0
+                        WHERE source IN ('apkvision_new','apkvision_updated') AND detail_url=? AND package_name LIKE '@%'""",
+                        (item["package_name"],item["detail_url"]))
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")

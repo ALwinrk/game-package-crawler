@@ -713,7 +713,7 @@ def _daily_snapshot(
                 continue
             src_limit = max(1,min(500,_display_limits.get(src, limit)))
             sql = (
-                "SELECT id, app_name, icon_url, detail_url, package_name, "
+                "SELECT id, app_name, icon_url, detail_url, package_name, vision_no_pkg, "
                 "download_count, version_name, version_code, updated_at, "
                 "(SELECT first_seen FROM discoveries WHERE pkg=package_name) AS discovered, "
                 "(SELECT count(*) FROM panel_history h WHERE h.pkg=package_name AND h.source=daily_updates.source) AS versions "
@@ -725,6 +725,7 @@ def _daily_snapshot(
                 {
                     "app_name": r["app_name"],
                     "id": r["id"],
+                    "vision_no_pkg": bool(r["vision_no_pkg"]),
                     "local_icon": local_icon(r),
                     "first_seen": r["discovered"] or "",
                     "versions": r["versions"],

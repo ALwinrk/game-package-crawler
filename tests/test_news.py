@@ -418,3 +418,18 @@ async def test_reuse_list_pixels_452(db,monkeypatch):
     a.save_list_images(rows)
     assert a.cached(target) and not a.failure(target)
     assert "_thumb" not in rows[0]
+
+
+@pytest.mark.asyncio
+async def test_rss_after_restriction(db,monkeypatch):
+    calls=[]
+    with hot.db() as c:
+        c.executemany("INSERT INTO news_guard(site,strikes) VALUES(?,2)",[(feed.GNN,),(feed.GM,)])
+    async def response(client,url):
+        calls.append(url)
+        link="https://gnn.gamer.com.tw/detail.php?sn=123" if "gamer.com" in url else "https://www.gematsu.com/2026/12/demo"
+        return f"<rss><channel><item><title>Demo launches for Android</title><link>{link}</link><description>Android</description></item></channel></rss>"
+    monkeypatch.setattr(feed,"get",response)
+    report=await feed.scan([feed.GNN,feed.GM])
+    assert set(calls)==set(feed.RSS.values()) and len(calls)==2
+    assert all(report[s][:2]==("RSS",1) for s in feed.RSS)
