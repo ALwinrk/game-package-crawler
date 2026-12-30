@@ -3,7 +3,7 @@ name: Windows v4.6.2
 on:
   push:
     branches: [main]
-    paths: ['backend/hot_queue.py','backend/news_html.py','frontend/src/components/FixedSchedule.vue','tests/test_fixed.py', 'backend/hot.py', 'backend/hot_sync.py', 'tests/test_hot.py', 'build.spec', 'launcher.py', 'requirements.txt', 'backend/artwork.py', 'backend/hot_api.py', 'frontend/src/components/HotPanel.vue', 'frontend/src/components/DailyUpdates.vue', '.github/workflows/windows-v4.yml', 'backend/news.py', 'backend/news_feed.py', 'tests/test_news.py', 'frontend/src/components/NewsPanel.vue']
+    paths: ['backend/cron/vision_scan.py','backend/cron/update_tracker.py','backend/core/catalog.py','tests/test_catalog.py','backend/hot_queue.py','backend/news_html.py','frontend/src/components/FixedSchedule.vue','tests/test_fixed.py', 'backend/hot.py', 'backend/hot_sync.py', 'tests/test_hot.py', 'build.spec', 'launcher.py', 'requirements.txt', 'backend/artwork.py', 'backend/hot_api.py', 'frontend/src/components/HotPanel.vue', 'frontend/src/components/DailyUpdates.vue', '.github/workflows/windows-v4.yml', 'backend/news.py', 'backend/news_feed.py', 'tests/test_news.py', 'frontend/src/components/NewsPanel.vue']
   workflow_dispatch:
 permissions:
   contents: read

@@ -327,3 +327,25 @@ async def test_vision_repeat_page(tempdb,vision_clock,monkeypatch):
         assert not v.state(source).get("complete")
     finally:
         t.bridge.automatic.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_vision_undated_does_not_complete(tempdb,vision_clock,monkeypatch):
+    from backend.cron import vision_scan as v
+    source=t.VISION[0]
+    root=next(t.endpoints(source))[1]
+    async def fetch(url):
+        if url==root:
+            return '<a href="/games/demo-11/">No date</a><a href="?page=2">2</a>'
+        if url.endswith("?page=2"):
+            return vision_card(12,4)
+        return "<h1>No date</h1>"
+    monkeypatch.setattr(t,"_fetch_page",fetch)
+    token=t.bridge.automatic.set(True)
+    try:
+        await t.update_once(False,[source])
+        assert "日期待确认" in t.STATUS[source]["warning"]
+        assert not v.state(source).get("complete")
+        assert len(t._load_existing_packages(source))==1
+    finally:
+        t.bridge.automatic.reset(token)
