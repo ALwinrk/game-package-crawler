@@ -224,7 +224,8 @@ async def load(pkg,manual=False,known=None):
                 except Exception as e:
                     reason=describe(e)
                     if reason in ("HTTP 403","HTTP 429","返回网页或验证页"):break
-            await asyncio.to_thread(remember,p,reason)
+            if attempts and reason!="站点冷却":
+                await asyncio.to_thread(remember,p,reason)
 
 
 @router.get("/api/artwork/{pkg}")
@@ -334,3 +335,20 @@ async def fill_item(item_id:int,request:Request):
         if not failure(p) and not await asyncio.to_thread(cached,p):
             await load(key,known=known)
         return {"ok":await asyncio.to_thread(cached,p)}
+
+def save_list_images(rows):
+    import base64
+    for row in rows:
+        payload=row.pop("_thumb",None)
+        pkg=row.get("package_name","")
+        if not payload or len(payload)>32768 or not hot.PKG.fullmatch(pkg):continue
+        p=path(pkg)
+        if not get_settings().icon_cache_mb or cached(p):continue
+        try:
+            raw=base64.b64decode(payload,validate=True)
+            if raw[:4]!=b"RIFF" or raw[8:12]!=b"WEBP":continue
+            with Image.open(io.BytesIO(raw),formats=["WEBP"]) as im:
+                if im.width!=im.height or not 40<=im.width<=96:continue
+            store(p,decode(raw))
+        except (OSError,ValueError,Image.DecompressionBombError):
+            continue

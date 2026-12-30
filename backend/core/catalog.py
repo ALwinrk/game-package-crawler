@@ -210,6 +210,7 @@ def listings(html, site):
             version = label(card.select_one(".info-sdk")).split(" by ")[0]
         listed_date = label(card.select_one(".apk-date,time,.update-date"))
         if site == "vision":
+            pkg=vision_package(card) or known_vision(url) or pkg
             for field in card.select(
                 ".mainb-cat,.main-news-cat,.apk-games-card__version,.version,time"
             ):
@@ -264,7 +265,20 @@ def listings(html, site):
             updated_at=None,
             _date=listed_date,
         )
+        if site=="combo" and img and img.get("data-local-thumb"):
+            rows[key]["_thumb"]=img["data-local-thumb"]
     return list(rows.values())
+
+
+def vision_key(url):
+    u=urlsplit(url or "")
+    if u.hostname not in ("apkvision.org","www.apkvision.org"):return ""
+    return u.path.rstrip("/")
+
+
+def known_vision(url):
+    # Confirmed Google Play ID for this exact listing only.
+    return {"/games/racing/ala-mobile-gp-29888":"com.Vince.AlamobileFormula"}.get(vision_key(url),"")
 
 
 def vision_package(soup):

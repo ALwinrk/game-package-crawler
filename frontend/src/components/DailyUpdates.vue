@@ -477,6 +477,14 @@ async function fetchUpdates(force: boolean = false): Promise<boolean> {
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
     const json = await resp.json()
     if(force || failedIcons.size>2000) failedIcons.clear()
+    if(failedIcons.size){
+      for(const source of allSources){
+        for(const row of json[source.value]||[]){
+          if(row.local_icon && row.package_name)
+            failedIcons.delete(new URL('/api/artwork/'+encodeURIComponent(row.package_name.trim()),location.origin).href)
+        }
+      }
+    }
     if(archive.value)void loadArchive()
     clock.value=Date.now()
     data.value = json

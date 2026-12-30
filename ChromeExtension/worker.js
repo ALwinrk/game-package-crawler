@@ -25,7 +25,8 @@ chrome.alarms.create('connect',{periodInMinutes:0.5})
 connect()
 
 // Runs in Chrome's isolated world. Only return public catalog fragments.
-function readPage(kind,origin){
+function readPage(kind,origin,withIcons=false){
+ let budget=1800000
  if(location.origin!==origin)return {error:'redirect'}
  if(/just a moment|attention required|403 forbidden|429 too many requests|security verification|access denied|请稍候|访问被拒绝/i.test(document.title) ||
  document.querySelector('#challenge-running,#challenge-form'))return {error:'blocked'}
@@ -52,6 +53,24 @@ function readPage(kind,origin){
    for(const attr of [...el.attributes]){
     if(!/^(class|title|href|datetime|src|srcset|alt|rel|type|content|itemprop|data-(src|original|lazy-src|dt-app|dt-pkg|dt-package-name|dt-version_code|dt-version))$/.test(attr.name))el.removeAttribute(attr.name)
    }
+  }
+  if(withIcons && kind==='list' && origin==='https://apkcombo.com'){
+   copy.querySelectorAll('img').forEach((img,i)=>{
+    const original=originals[i]
+    if(!original?.complete || original.naturalWidth<40 || original.naturalHeight<40 || budget<1000)return
+    if(!original.closest('a.ak-tile,a.nu-category-app') || !original.currentSrc.startsWith(origin+'/'))return
+    if(original.naturalWidth!==original.naturalHeight || /placeholder|blank\.|loading\.|spacer\./i.test(original.currentSrc))return
+    try{
+     const canvas=document.createElement('canvas')
+     canvas.width=canvas.height=Math.min(96,original.naturalWidth)
+     canvas.getContext('2d').drawImage(original,0,0,canvas.width,canvas.height)
+     const data=canvas.toDataURL('image/webp',0.82)
+     if(data.startsWith('data:image/webp;base64,') && data.length<=Math.min(32768,budget)){
+      img.setAttribute('data-local-thumb',data.slice(23))
+      budget-=data.length
+     }
+    }catch{}
+   })
   }
   parts.push(copy.outerHTML)
  }
@@ -91,7 +110,14 @@ async function readTaskTab(tab,url,kind){
    const res=await chrome.scripting.executeScript({target:{tabId:tab.id},func:readPage,args:[kind,new URL(url).origin]}).catch(()=>[])
    const page=res[0]?.result
    if(page?.error)return page
-   if(page?.html && previous===page.html)return page
+   if(page?.html && previous===page.html){
+    const origin=new URL(url).origin
+    if(kind==='list' && origin==='https://apkcombo.com'){
+     const snap=await chrome.scripting.executeScript({target:{tabId:tab.id},func:readPage,args:[kind,origin,true]}).catch(()=>[])
+     if(snap[0]?.result)return snap[0].result
+    }
+    return page
+   }
    previous=page?.html||''
   }
   return {error:previous?'parse':'timeout'}

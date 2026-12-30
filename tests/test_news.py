@@ -397,3 +397,24 @@ async def test_shared_artwork_451(db,monkeypatch):
     assert (await a.fill_item(3,req))["ok"]
     assert a.cached(a.path(a.pending_key("url")))
     assert a.describe(asyncio.TimeoutError())=="图片请求超时"
+
+
+@pytest.mark.asyncio
+async def test_reuse_list_pixels_452(db,monkeypatch):
+    import io,base64,time
+    from backend import artwork as a
+    from backend.core.catalog import listings
+    from PIL import Image
+    monkeypatch.setattr(a.get_settings(),"icon_cache_mb",5)
+    monkeypatch.setattr(a,"blocked",{"apkcombo.com":time.time()+60})
+    target=a.path("org.demo.game")
+    assert not await a.load("org.demo.game",known=["https://apkcombo.com/image.png"])
+    assert not target.with_suffix(".err").exists()
+    a.remember(target,"ValueError")
+    img=io.BytesIO()
+    Image.new("RGB",(80,80),"blue").save(img,"WEBP")
+    data=base64.b64encode(img.getvalue()).decode()
+    rows=listings(f'<a class="nu-category-app" href="/zh/demo/org.demo.game/"><img src="/image.png" data-local-thumb="{data}">Demo</a>',"combo")
+    a.save_list_images(rows)
+    assert a.cached(target) and not a.failure(target)
+    assert "_thumb" not in rows[0]

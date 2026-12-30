@@ -143,6 +143,16 @@ def init_db() -> None:
         SELECT package_name,min(fetched_at) FROM daily_updates WHERE package_name NOT LIKE '@%' GROUP BY package_name;
         CREATE TABLE IF NOT EXISTS panel_history(source TEXT,pkg TEXT,version TEXT,seen TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(source,pkg,version));
     """)
+    from backend.core.catalog import known_vision,vision_key
+    links={}
+    for link,pkg in conn.execute("SELECT detail_url,package_name FROM daily_updates WHERE source IN ('apkvision_new','apkvision_updated') AND package_name NOT LIKE '@%' AND package_name!=''"):
+        key=vision_key(link)
+        if key:links.setdefault(key,set()).add(pkg)
+    for item,link in conn.execute("SELECT id,detail_url FROM daily_updates WHERE source IN ('apkvision_new','apkvision_updated') AND package_name LIKE '@%'").fetchall():
+        matches=links.get(vision_key(link),set())
+        pkg=known_vision(link) or (next(iter(matches)) if len(matches)==1 else "")
+        if pkg:
+            conn.execute("UPDATE OR IGNORE daily_updates SET package_name=? WHERE id=?",(pkg,item))
     # Remove only dates accidentally saved as Vision versions by earlier releases.
     from backend.core.catalog import VISION_DATE
     conn.create_function("bad_vision_version",1,lambda text:int(bool(VISION_DATE.fullmatch((text or "").strip()))))

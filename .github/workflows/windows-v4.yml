@@ -49,7 +49,7 @@ jobs:
           from pathlib import Path
           import hashlib, json, zipfile
           exe, = Path("dist").glob("*.exe")
-          assert json.loads(Path("ChromeExtension/manifest.json").read_text(encoding="utf8"))["version"] == "4.3.0"
+          assert json.loads(Path("ChromeExtension/manifest.json").read_text(encoding="utf8"))["version"] == "4.3.1"
           dest = Path("GamePackageCrawler-v4.5.2-Windows.zip")
           with zipfile.ZipFile(dest,"w",zipfile.ZIP_DEFLATED,compresslevel=1) as z:
               z.write(exe,"GamePackageCrawler.exe")
@@ -73,7 +73,7 @@ jobs:
           if-no-files-found: error
   release:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'v4.5.2 预约去重与新版预约过滤，修复 APKVision 误标并复用列表缩略图') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -380,3 +380,20 @@ def test_identity452(isolated):
     with h.db() as c:
         assert c.execute("SELECT n FROM games WHERE pkg='com.PUBG.Game'").fetchone()[0] is None
         assert c.execute("SELECT count(*) FROM games WHERE pkg=''").fetchone()[0]==2
+
+
+def test_reserve_exclusions_452(isolated):
+    sync.save("old","2026-01-01",[header,row("绝地求生","","预约","com.Game.Pubg")])
+    sync.save("new","2026-01-02",[header,row("绝地求生4.7",120,"预约",""),
+        row("重复",100,"预约","com.Game.Pubg"),row("忽略",5000,"新版预约","com.ignore.game"),
+        row("忽略2（新版本预约）",3000,"预约","com.ignore.game2")])
+    with h.db() as c:
+        assert [tuple(r) for r in c.execute("SELECT pkg,n,res FROM games")]==[("com.Game.Pubg",120,1)]
+
+
+def test_vision_452():
+    from backend.core.catalog import known_vision,vision_key
+    url="https://apkvision.org/games/racing/ala-mobile-gp-29888/"
+    assert known_vision(url+"?x=1")=="com.Vince.AlamobileFormula"
+    assert not known_vision(url.replace("29888","29887"))
+    assert not vision_key(url.replace("apkvision.org","example.com"))

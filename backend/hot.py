@@ -200,6 +200,10 @@ def parse(rows, skipped=None, separate=False):
         ) and not re.search("安卓|移植手机", name):
             continue
         labels = " ".join(x for h,x in zip(cols,r) if re.search("新游|状态|预约|預約|上线",h))
+        category="|".join(re.sub(r"[\s:：_-]+","",v) for v in [name]+[x for h,x in zip(cols,r) if re.search("类型|类别|分类|备注|预约|預約|新游|状态|上线",h)])
+        if re.search(r"新版(?:本)?(?:预约|預約)",category) or field("新版(?:本)?(?:预约|預約)") in ("是","1","√","TRUE"):
+            if skipped is not None:skipped.add(name)
+            continue
         res = int(bool(re.search(
             r"预约|預約|预注册|預註冊|事前登[录錄]|事前登録|사전등록|pre[- ]?regist|即将上线|预计上线|开测|年上线|月上线|日上线",
             name+" "+labels,re.I

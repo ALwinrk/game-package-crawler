@@ -365,6 +365,10 @@ async def panel(source, stats, full):
         try:
             html = await shared_page(url, 3 if bridge.automatic.get() else 2)
             page = parse_rows(section(html, source), site)
+            if site=="combo" and any("_thumb" in r for r in page):
+                import asyncio
+                from backend import artwork
+                await asyncio.to_thread(artwork.save_list_images,page)
             stats["raw"] = stats.get("raw", 0) + len(page)
             before = len(rows)
             for row in page:

@@ -310,7 +310,7 @@ async def enrich(row, site):
         soup = BeautifulSoup(html, "html.parser")
         meta = metadata(soup)
         if site == "vision":
-            row["package_name"] = vision_package(soup)
+            row["package_name"] = vision_package(soup) or row.get("package_name","")
             row["version_name"]=vision_detail_version(soup) or row["version_name"]
             img=soup.select_one('meta[property="og:image"][content]')
             if not row.get("icon_url") and img and img["content"].startswith("https://"):
@@ -473,18 +473,19 @@ async def collect(source, stats, full_refresh=False):
     if site == "vision":
         conn = get_connection()
         try:
-            known = dict(
-                conn.execute(
-                    "SELECT detail_url,package_name FROM daily_updates WHERE source=? AND package_name NOT LIKE '@%'",
-                    (source,),
-                )
-            )
+            from backend.core.catalog import vision_key
+            known={}
+            for link,package in conn.execute(
+                "SELECT detail_url,package_name FROM daily_updates WHERE source IN ('apkvision_new','apkvision_updated') AND package_name NOT LIKE '@%' AND package_name!=''"):
+                key=vision_key(link)
+                if key:known.setdefault(key,set()).add(package)
         finally:
             conn.close()
         for row in rows.values():
             if not row["package_name"]:
                 url = row["detail_url"]
-                row["package_name"] = known.get(url) or "@" + url
+                matches=known.get(vision_key(url),set())
+                row["package_name"] = next(iter(matches)) if len(matches)==1 else "@"+url
     unique = {r["package_name"]: r for r in rows.values()}
     stats.update(
         count=len(unique),
