@@ -117,6 +117,25 @@ def vision_home(html, source):
     )
 
 
+def card_icon(card, detail):
+    """Use lazy-loaded artwork from this card only. Ignore placeholders and badges."""
+    for image in card.select("picture source, img"):
+        for attr in ("data-src","data-lazy-src","data-original","data-srcset","data-lazy-srcset","srcset","src"):
+            raw = (image.get(attr) or "").strip()
+            if not raw or raw.startswith(("data:", "blob:", "file:")):
+                continue
+            try:
+                url = urljoin(detail,raw.split()[0].rstrip(","))
+                parsed = urlsplit(url)
+                if re.search(r"(placeholder|transparent|default[-_]icon|blank\.|loading\.|spacer\.|badge\.)",parsed.path,re.I):
+                    continue
+                if parsed.scheme in ("https","http") and parsed.hostname and not parsed.username:
+                    return url
+            except ValueError:
+                continue
+    return ""
+
+
 def listings(html, site):
     soup = BeautifulSoup(html, "html.parser")
     rows = {}
@@ -166,17 +185,7 @@ def listings(html, site):
         ):
             continue
         img = card.select_one("img")
-        icon = ""
-        if img:
-            for attr in ["data-src", "data-lazy-src", "data-original", "srcset", "src"]:
-                value = img.get(attr, "").strip()
-                if value and not value.startswith(("data:", "blob:", "./", "file:")):
-                    icon = urljoin(
-                        "https://" + urlsplit(url).netloc + "/", value.split()[0]
-                    )
-                    if urlsplit(icon).scheme in ("http", "https"):
-                        break
-                    icon = ""
+        icon = card_icon(card, url)
         title = label(
             card.select_one(
                 ".nu-category-app-copy strong,.ak-tile__n,.apk-browse-card__title,.apk-games-card__title,.main-news-title,.mainb-title,.apk-title,.name,.app-name,h2,h3"

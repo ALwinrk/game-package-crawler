@@ -1,13 +1,13 @@
 <template>
   <div class="fixed">
-    <span>北京时间 {{state.times?.join(' · ')}}　{{state[group]===false?'已暂停':state[group]?'自动排查已开启':'读取设置中'}}</span>
+    <span>北京时间 <template v-if="group==='hot'">· 已上架 </template>{{state.times?.join(' · ')}}<template v-if="group==='hot'"><br>预约游戏　{{state.reserve_times?.join(' · ')}}</template>　{{state[group]===false?'已暂停':state[group]?'自动排查已开启':'读取设置中'}}</span>
     <el-button size="small" :disabled="state[group]===undefined" @click="toggle">{{state[group]===false?'开启自动排查':'暂停自动排查'}}</el-button>
     <template v-if="group==='hot'">
       <el-button size="small" type="primary" :disabled="busy||state.running||(openJob&&job.state!=='waiting')" @click="action('all')">全量排查</el-button>
       <el-button v-if="state.running && job.state==='running'" size="small" :disabled="busy" @click="action('pause')">暂停任务</el-button>
       <el-button v-if="openJob && !state.running" size="small" :disabled="busy" @click="action('resume')">继续</el-button>
       <el-button v-if="openJob" size="small" type="danger" plain :disabled="busy" @click="action('stop')">停止</el-button>
-      <small>自动每轮全量 · 单款请在游戏行点击「单款排查」 · 同包名合并 · 商店请求间隔至少 30 秒</small>
+      <small>自动按时段分组全量 · 单款请在游戏行点击「单款排查」 · 同包名合并 · 商店请求间隔至少 30 秒</small>
       <div v-if="job.mode" style="flex-basis:100%;line-height:1.8">
         <b>{{job.mode==='auto'?'自动全量':job.mode==='single'?'单款':job.mode==='page'?'当前页':'全量'}}排查</b>
         · 已处理 {{job.total-job.remaining}} / {{job.total}} · 剩余 {{job.remaining}}

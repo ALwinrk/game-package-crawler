@@ -3,6 +3,7 @@
 import asyncio
 import csv
 import io
+import hashlib
 import json
 import re
 import time
@@ -74,31 +75,85 @@ def seed(file):
         hot.rebuild(c, keys)
 
 
-def local(full):
-    from openpyxl import load_workbook
+def filename_key(name):
+    return hashlib.sha256(hot.norm(name).casefold().encode()).hexdigest()
 
-    wb = load_workbook(book, read_only=True, data_only=True, keep_links=False)
+
+def workbook_days(names,today):
+    # WPS usually orders tabs newest first. Accept ascending workbooks too.
+    dates=[]
+    for name in names:
+        text=hot.norm(name)
+        m=re.fullmatch(r"(\d{4})[-.](\d{1,2})[-.](\d{1,2})(?:\s*\(\d+\))?",text)
+        if m:
+            try:dates.append((name,date(*map(int,m.groups())).isoformat()))
+            except ValueError:pass
+    cn=list(hot.dates(names,today))
+    if len(cn)>1:
+        seq=[int(x[1][5:7])*32+int(x[1][-2:]) for x in cn]
+        direction=sum((1 if b>a else -1) for a,b in zip(seq,seq[1:]) if 0<abs(b-a)<192)
+        if direction>0:cn=list(hot.dates(reversed(names),today))
+    return sorted([r for r in dates+cn if r[1]<=today.isoformat()],key=lambda r:r[1],reverse=True)
+
+
+def local(full,source=None,filename=None,scope="recent"):
+    from openpyxl import load_workbook
+    from backend.cron.fixed import ZONE
+    from datetime import datetime
+    today=datetime.now(ZONE).date()
+    name=filename or book.name
+    key=filename_key(name)
+    prefix="" if key==filename_key("hot.xlsx") else "xlsx-"+key+":"
+    wb=load_workbook(source if source is not None else book,read_only=True,data_only=True,keep_links=False)
     try:
-        todo = schedule(wb.sheetnames, full)
-        status.update(total=len(todo))
+        days=workbook_days(wb.sheetnames,today)
+        if not days:raise ValueError("未找到有效日期分表")
         with hot.db() as c:
-            keys = set()
-            for title, day in todo:
+            c.execute("CREATE TABLE IF NOT EXISTS hot_books(key TEXT PRIMARY KEY,latest TEXT NOT NULL,history INTEGER NOT NULL)")
+            base=c.execute("SELECT latest,history FROM hot_books WHERE key=?",(key,)).fetchone()
+            if base:
+                if days[0][1]<base[0]:raise ValueError("文件早于已记录的最新日期，未覆盖数据")
+            if base and (base[1] or scope!="all"):
+                todo=[r for r in days if r[1]==days[0][1]]
+                label="最新一天"
+            elif scope=="all":
+                todo=days
+                label="全部日期"
+            else:
+                todo=[r for r in days if r[1]>=(today-timedelta(days=29)).isoformat()]
+                label="近 30 天"
+            if not todo:raise ValueError("近 30 天没有日期分表，请选择全部日期")
+            status.update(total=len(todo),scope=label,latest=todo[0][1])
+            keys=set()
+            for title,day in todo:
                 try:
-                    keys.update(
-                        hot.ingest(
-                            c,
-                            title,
-                            day,
-                            wb[title].iter_rows(max_col=9, values_only=True),
-                        )
-                    )
+                    sheet=wb[title]
+                    sheet.reset_dimensions()
+                    keys.update(hot.ingest(c,prefix+title,day,sheet.iter_rows(max_col=9,values_only=True)))
                 except ValueError:
                     status["failed"].append(title)
-                status["completed"] += 1
-            hot.rebuild(c, keys)
+                status["completed"]+=1
+            hot.rebuild(c,keys)
+            if not status["failed"]:
+                c.execute("INSERT OR REPLACE INTO hot_books VALUES(?,?,?)",(key,todo[0][1],int(scope=="all" or bool(base and base[1]))))
     finally:
         wb.close()
+
+
+def import_book(stream,filename,scope):
+    from zipfile import ZipFile
+    with ZipFile(stream) as archive:
+        if sum(i.file_size for i in archive.infolist())>1024**3:
+            raise ValueError("解压后工作簿过大")
+    stream.seek(0)
+    before=begin_sync()
+    local(True,stream,filename,scope)
+    failed=status["failed"]
+    status.update(message=("部分分表失败" if status["completed"]>len(failed) else "读取失败")
+                  if failed else "同步完成")
+    report=finish_sync(before,True)
+    notify(report)
+    return report
 
 
 async def read_range(page, address):
@@ -263,7 +318,7 @@ def finish_sync(before,full):
         names=additions(before,snapshot(c))
         report=dict(stamp=datetime.now(ZONE).strftime("%Y-%m-%d %H:%M:%S"),
                     mode="手动" if full else "自动",names=names,
-                    message=status["message"],total=status["total"],
+                    message=status["message"],total=status["total"],scope=status.get("scope",""),latest=status.get("latest",""),
                     success=max(0,status["completed"]-len(status["failed"])),
                     failed=list(status["failed"]))
         c.execute("INSERT INTO hot_reports(payload) VALUES(?)",(json.dumps(report,ensure_ascii=False),))
@@ -301,9 +356,11 @@ async def sync_loop():
             try:await asyncio.wait_for(wake.wait(),15)
             except asyncio.TimeoutError:pass
             continue
+        while status["busy"]:
+            await asyncio.sleep(1)
         full = wake.is_set()
         wake.clear()
-        status.update(busy=True, total=0, completed=0, failed=[], message="正在读取")
+        status.update(busy=True, scope="",latest="",total=0, completed=0, failed=[], message="正在读取")
         before=None
         try:
             before=await asyncio.to_thread(begin_sync)

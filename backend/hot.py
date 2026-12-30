@@ -155,13 +155,11 @@ def parse(rows, skipped=None):
             re.I,
         ) and not re.search("安卓|移植手机", name):
             continue
-        res = int(
-            bool(
-                re.search(
-                    "预约|即将上线|预计上线|开测|年上线|月上线|日上线", name + flag
-                )
-            )
-        )
+        labels = " ".join(x for h,x in zip(cols,r) if re.search("新游|状态|预约|預約|上线",h))
+        res = int(bool(re.search(
+            r"预约|預約|预注册|預註冊|事前登[录錄]|事前登録|사전등록|pre[- ]?regist|即将上线|预计上线|开测|年上线|月上线|日上线",
+            name+" "+labels,re.I
+        )) and not re.search("已上架|已上线|已上線|正式上线|预约结束|非预约|无需预约",labels+" "+name))
         value = field("(七|7).*下载量").replace(",", "")
         n = (
             int(value.split(".")[0])

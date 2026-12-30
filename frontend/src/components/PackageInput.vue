@@ -45,7 +45,7 @@
               :disabled="!store.packageInput.trim()"
               round
             >
-              📋 应用上次版本
+              应用上次版本
             </el-button>
           </el-col>
         </el-row>
@@ -69,9 +69,9 @@
         <el-row :gutter="14" class="action-row">
           <el-col :xs="24" :sm="8">
             <el-radio-group v-model="store.fetchMode" size="default">
-              <el-radio-button value="fast">⚡ 快速排查</el-radio-button>
-              <el-radio-button value="slow">🐢 慢速排查</el-radio-button>
-              <el-radio-button value="all">🌐 全量排查</el-radio-button>
+              <el-radio-button value="fast">快速排查</el-radio-button>
+              <el-radio-button value="slow">慢速排查</el-radio-button>
+              <el-radio-button value="all">全量排查</el-radio-button>
             </el-radio-group>
           </el-col>
           <el-col :xs="24" :sm="16" class="action-buttons">
@@ -83,7 +83,7 @@
               size="large"
               round
             >
-              🔍 {{ store.loading ? '正在抓取中...' : '开始排查' }}
+              {{ store.loading ? '正在抓取中...' : '开始排查' }}
             </el-button>
             <el-button
               :icon="Delete"
@@ -115,7 +115,7 @@
         >
           {{ p }}
         </el-tag>
-        <span class="pkg-count">共 {{ packages.length }} 个包名，准备就绪 🚀</span>
+        <span class="pkg-count">共 {{ packages.length }} 个包名，准备就绪 </span>
       </div>
 
       <!-- 加载提示 -->

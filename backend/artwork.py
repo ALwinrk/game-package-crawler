@@ -5,7 +5,7 @@ import io
 import re
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 import aiohttp
 from fastapi import APIRouter, Request, HTTPException, Response
 from PIL import Image
@@ -42,7 +42,14 @@ def sources(pkg):
     db=get_connection()
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='daily_updates'").fetchone():
         urls.extend(r[0] for r in db.execute("SELECT icon_url FROM daily_updates WHERE lower(trim(package_name))=? ORDER BY fetched_at DESC",(pkg,)))
-    return sorted(dict.fromkeys(u for u in urls if u and allowed(u)),key=lambda u:"apkcombo.com" in u)
+    clean=[]
+    for raw in urls:
+        url=(raw or "").strip()
+        if url.startswith("//"):url="https:"+url
+        if url.startswith("http://"):url="https://"+url[7:]
+        if allowed(url) and not re.search(r"placeholder|transparent|blank\.|loading\.|spacer\.",urlsplit(url).path,re.I):
+            clean.append(url)
+    return sorted(dict.fromkeys(clean),key=lambda u:"apkcombo.com" in u)
 
 
 def failure(p):
@@ -106,7 +113,7 @@ def _store(p,data):
     p.with_suffix(".err").unlink(missing_ok=True)
 
 
-async def fetch_image(url):
+async def fetch_image(url, redirects=1):
     host=urlsplit(url).hostname
     if blocked.get(host,0)>time.time():
         raise ValueError("站点冷却")
@@ -114,6 +121,11 @@ async def fetch_image(url):
         async with session.get(url,proxy=proxy_for(url),allow_redirects=False) as r:
             if r.status in (403,429):
                 blocked[host]=time.time()+21600
+            if redirects and r.status in (301,302,303,307,308):
+                target=urljoin(url,r.headers.get("Location",""))
+                if target!=url and allowed(target):
+                    r.release()
+                    return await fetch_image(target,redirects-1)
             if r.status!=200:
                 raise ValueError(f"HTTP {r.status}")
             data=bytearray()
@@ -123,7 +135,7 @@ async def fetch_image(url):
     return await asyncio.to_thread(decode,data)
 
 
-async def load(pkg,manual=False):
+async def load(pkg,manual=False,known=None):
     pkg=pkg.strip().lower()
     p=path(pkg)
     async with locks[int(p.stem[:2],16)%64]:
@@ -133,7 +145,7 @@ async def load(pkg,manual=False):
             except OSError:
                 pass
         if not manual and failure(p):return
-        urls=await asyncio.to_thread(sources,pkg)
+        urls=known if known is not None else await asyncio.to_thread(sources,pkg)
         if not urls:return
         reason="图片不可用"
         async with slots:
@@ -156,3 +168,24 @@ async def image(pkg:str,request:Request):
     data=await load(pkg)
     if not data:raise HTTPException(404)
     return Response(data,media_type="image/png",headers={"Cache-Control":"private, max-age=3600","X-Content-Type-Options":"nosniff"})
+
+def pending_source(item_id):
+    return get_connection().execute(
+        """SELECT detail_url,icon_url FROM daily_updates WHERE id=?
+           AND source IN ('apkvision_updated','apkvision_new') AND package_name LIKE '@%'""",
+        (item_id,)).fetchone()
+
+
+@router.get("/api/artwork/pending/{item_id}")
+async def pending_image(item_id:int,request:Request):
+    if (request.headers.get("host") not in ("127.0.0.1:8000","localhost:8000")
+            or request.headers.get("sec-fetch-site") not in ("same-origin","none")):
+        raise HTTPException(403)
+    row=await asyncio.to_thread(pending_source,item_id)
+    if not row or not row[0] or not row[1] or not allowed(row[1]):
+        raise HTTPException(404)
+    # Use the full, case-sensitive detail URL, never the title or a fake package.
+    key="@vision-"+hashlib.sha256(row[0].encode()).hexdigest()
+    data=await load(key,known=[row[1]])
+    if not data:raise HTTPException(404)
+    return Response(data,media_type="image/png",headers={"Cache-Control":"private, no-cache","X-Content-Type-Options":"nosniff"})

@@ -132,6 +132,7 @@ def init_db() -> None:
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS excel_checkpoint(digest TEXT,idx INTEGER,payload TEXT,saved TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(digest,idx));
         CREATE INDEX IF NOT EXISTS idx_daily_sort ON daily_updates(source,COALESCE(updated_at,date(fetched_at)) DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS idx_daily_artwork ON daily_updates(lower(trim(package_name)),fetched_at DESC);
         CREATE INDEX IF NOT EXISTS idx_daily_package ON daily_updates(package_name,source);
         CREATE INDEX IF NOT EXISTS idx_daily_url ON daily_updates(source,detail_url);
         CREATE TABLE IF NOT EXISTS verified_details(source TEXT,pkg TEXT,url TEXT,name TEXT,version TEXT,modified TEXT,checked TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(source,pkg));

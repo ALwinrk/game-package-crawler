@@ -25,6 +25,9 @@ def today():
 def init():
     with hot.db() as c:
         c.executescript(SCHEMA)
+        # Bit 1 covers reservations, bit 2 covers version monitoring.
+        if "audience" not in {r[1] for r in c.execute("PRAGMA table_info(hot_tasks)")}:
+            c.execute("ALTER TABLE hot_tasks ADD COLUMN audience INTEGER NOT NULL DEFAULT 3")
         c.execute("UPDATE hot_job SET state='interrupted',note='上次任务中断，点击继续' WHERE state='running'")
 
 
@@ -43,7 +46,7 @@ def state(value,note):
         c.execute("UPDATE hot_job SET state=?,note=?",(value,note))
 
 
-def prepare(mode,ids=None):
+def prepare(mode,ids=None,audience=3,append=False):
     day=today()
     with hot.db() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -53,15 +56,19 @@ def prepare(mode,ids=None):
             c.execute("UPDATE hot_job SET state='running',note=''")
             return ""
         auto=mode=="auto"
-        if job and job["state"] in OPEN:
+        if append:
+            if not auto or not job or job["mode"]!="auto" or job["state"]!="running":
+                return "已有任务"
+        elif job and job["state"] in OPEN:
             if not auto and job["state"]=="waiting":pass
             elif not auto or job["mode"]!="auto" or job["state"] in ("paused","interrupted","running"):
                 return "已有未完成任务，请先继续或停止"
-            if auto and job["state"]=="blocked":
-                c.execute("UPDATE hot_job SET state='running',note=''")
-                return ""
+            # A new scheduled slot rebuilds eligible packages after cooldown.
+            # Explicit resume, above, keeps the original checkpoint.
         params=[]
         where=ACTIVE
+        if auto and audience!=3:
+            where+=" AND res="+("1" if audience==1 else "0")
         if mode=="single" and (not ids or len(ids)!=1):
             return "请选择一款游戏"
         if mode in ("page","single"):
@@ -74,19 +81,25 @@ def prepare(mode,ids=None):
                   min(due) AS due,min(id) AS first_id FROM games WHERE {where} GROUP BY p
                   ORDER BY (min(due)<0) DESC,(max(checked)<?) DESC,reserve DESC,last,due,first_id"""
         rows=c.execute(sql,(*params,midnight-86400)).fetchall()
-        tasks=[(r["p"],) for r in rows if hot.PKG.fullmatch(r["p"])]
+        tasks=[(r["p"],audience) for r in rows if hot.PKG.fullmatch(r["p"])]
         if mode=="single" and not tasks:return "游戏缺少有效包名或监控已暂停"
+        if append:
+            c.executemany("""INSERT INTO hot_tasks(pkg,audience) VALUES(?,?)
+                ON CONFLICT(pkg) DO UPDATE SET
+                audience=CASE WHEN done='' THEN audience|excluded.audience ELSE excluded.audience END,
+                done=''""",tasks)
+            return ""
         c.execute("DELETE FROM hot_tasks")
-        c.executemany("INSERT INTO hot_tasks(pkg) VALUES(?)",tasks)
+        c.executemany("INSERT INTO hot_tasks(pkg,audience) VALUES(?,?)",tasks)
         c.execute("INSERT OR REPLACE INTO hot_job VALUES(1,?,?,?,'')",(mode,"running",day))
     return ""
 
 
 def next_item():
     with hot.db() as c:
-        row=c.execute("SELECT pkg FROM hot_tasks WHERE done='' ORDER BY pos LIMIT 1").fetchone()
+        row=c.execute("SELECT pkg,audience FROM hot_tasks WHERE done='' ORDER BY pos LIMIT 1").fetchone()
         if not row:return "",[]
-        rows=c.execute(f"SELECT * FROM games WHERE lower(trim(pkg))=? AND {ACTIVE} ORDER BY res DESC,id",(row[0],)).fetchall()
+        rows=c.execute(f"SELECT * FROM games WHERE lower(trim(pkg))=? AND {ACTIVE} AND (? & CASE WHEN res THEN 1 ELSE 2 END)!=0 ORDER BY res DESC,id",(row[0],row[1])).fetchall()
         return row[0],[dict(x) for x in rows]
 
 

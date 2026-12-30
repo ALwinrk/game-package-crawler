@@ -75,6 +75,7 @@
           <a v-if="row.detail_url" :href="row.detail_url" target="_blank" rel="noopener noreferrer" class="name">{{row.app_name}}</a>
           <span v-else class="name">{{row.app_name}}</span>
           <button v-if="row.package_name" class="pkg" title="点击复制包名" @click="copyPackage(row.package_name)" @contextmenu.prevent="onContextMenu($event,row.package_name)">{{row.package_name}}</button>
+          <span v-else-if="row.port" class="pkg port" title="APKVision 未确认包名，按规则标记">玩家移植（port）</span>
           <span v-else class="pkg">包名待确认</span>
           <small v-if="row.sources" class="source">{{row.sources}}</small>
         </div>
@@ -100,6 +101,7 @@ import { ElMessage } from 'element-plus'
 import { useAppStore } from '../stores/app'
 
 interface GameItem {
+  id?: number
   sources?: string
   first_seen?: string
   versions?: number
@@ -207,13 +209,13 @@ function siteDate(value:string){
   const ts=Date.parse(day+'T00:00:00Z')
   return Number.isFinite(ts)&&ts<=clock.value+86400000&&new Date(ts).toISOString().slice(0,10)===day?day:''
 }
-function normalize(row:GameItem){
+function normalize(row:GameItem,source:string){
   const raw=row.first_seen?.trim()||''
   const parsed=Date.parse(raw.replace(' ','T')+(/(Z|[+-]\d\d:\d\d)$/.test(raw)?'':'Z'))
   const stamp=Number.isFinite(parsed)&&parsed<=clock.value&&parsed>=Date.UTC(2008,0,1)?parsed:0
   const d=new Date(stamp)
   const seen=stamp?[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'):''
-  return {...row,date:siteDate(row.updated_at),seen,stamp}
+  return {...row,port:!row.package_name && source.startsWith("apkvision_"),date:siteDate(row.updated_at),seen,stamp}
 }
 type Entry=ReturnType<typeof normalize>
 const failedIcons=reactive(new Set<string>())
@@ -221,7 +223,7 @@ const icons=computed(()=>{
   const lookup=new Map<string,Set<string>>()
   for(const src of allSources){
     for(const r of (data.value[src.value as keyof DailyData] as GameItem[])||[]){
-      const key=r.package_name||r.detail_url
+      const key=r.package_name?.trim().toLowerCase()||r.detail_url
       if(!key||!r.icon_url)continue
       if(!lookup.has(key))lookup.set(key,new Set())
       lookup.get(key)!.add(r.icon_url)
@@ -235,15 +237,23 @@ function failedIcon(e:Event){
   navigator.serviceWorker?.controller?.postMessage({evict:url})
 }
 function iconFor(row:Entry){
-  for(const raw of [row.icon_url,...(icons.value.get(row.package_name||row.detail_url)||[])]){
-    if(!raw||!/^https?:\/\//i.test(raw))continue
+  const pkg=row.package_name?.trim()
+  if(row.port && row.id && /^https:\/\/([\w-]+\.)*apkvision\.org\//i.test(row.icon_url)){
+    const pending=new URL('/api/artwork/pending/'+row.id,location.origin).href
+    return failedIcons.has(pending)?'':pending
+  }
+  if(pkg){
+    // The server also knows about cached artwork and older records outside this tab.
+    const local=new URL('/api/artwork/'+encodeURIComponent(pkg),location.origin).href
+    if(!failedIcons.has(local))return local
+  }
+  for(const raw of [row.icon_url,...(icons.value.get(pkg?.toLowerCase()||row.detail_url)||[])]){
+    if(!raw)continue
     try{
-      const url=new URL(raw)
-      if(row.package_name && /(^|\.)(apkcombo\.com|apkvision\.org|winudf\.com|apkpure\.net|apkpure\.com|googleusercontent\.com|ggpht\.com)$/i.test(url.hostname)){
-        const local=new URL('/api/artwork/'+encodeURIComponent(row.package_name.trim()),location.origin).href
-        if(!failedIcons.has(local))return local
-        continue
-      }
+      const url=new URL(raw,row.detail_url||undefined)
+      if(url.protocol!=='https:')continue
+      // Never retry a protected image host directly after backend cooldown.
+      if(pkg && /(^|\.)(apkcombo\.com|apkvision\.org|winudf\.com|apkpure\.net|apkpure\.com|googleusercontent\.com|ggpht\.com)$/i.test(url.hostname))continue
       if(!failedIcons.has(url.href))return url.href
     }catch{continue}
   }
@@ -252,7 +262,7 @@ function iconFor(row:Entry){
 const tabs=computed(()=>{
   const merged=new Map<string,Entry>()
   const groups=allSources.map(src=>{
-    const items=((data.value[src.value as keyof DailyData] as GameItem[])||[]).map(normalize)
+    const items=((data.value[src.value as keyof DailyData] as GameItem[])||[]).map(row=>normalize(row,src.value))
     for(const row of items){
       const id=row.package_name||row.detail_url
       const prev=merged.get(id)
@@ -267,7 +277,7 @@ const tabs=computed(()=>{
   return [{key:'all',label:'全部游戏',items:all},{key:'fresh',label:'首次发现 · 24h',items:all.filter(x=>x.stamp&&clock.value-x.stamp<86400000)},...groups]
 })
 const visible=computed(()=>{
-  if(archive.value)return stored.value.map(normalize)
+  if(archive.value)return stored.value.map(row=>normalize(row,activeSource.value))
   const q=term.value
   const items=(tabs.value.find(t=>t.key===activeSource.value)?.items||[]).filter(r=>
     !q||[r.app_name,r.package_name].some(v=>v?.toLowerCase().includes(q)))
@@ -562,6 +572,7 @@ nav button[aria-pressed=true]{background:var(--el-color-primary-light-9);color:v
 .games.single{grid-template-columns:1fr}
 .game{display:grid;grid-template-columns:48px minmax(0,1fr) minmax(90px,16%) 106px;align-items:center;gap:14px;padding:15px 10px;border-top:1px solid var(--line)}
 .game:hover{background:var(--el-fill-color-lighter)}
+.identity .pkg.port{color:var(--el-color-warning-dark-2);font-weight:600}
 .icon img{width:100%;height:100%;object-fit:contain}
 .icon{width:48px;height:48px;display:grid;place-items:center;overflow:hidden;background:var(--el-color-primary-light-9);color:var(--accent);font-weight:bold;border-radius:10px}
 .identity,.version,.dates{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere;line-height:1.45}

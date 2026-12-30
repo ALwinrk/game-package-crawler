@@ -3,8 +3,8 @@
     <el-card shadow="never" class="batch-card">
       <template #header>
         <div class="panel-header">
-          <span class="panel-title">📦 批量 Excel 排查</span>
-          <span class="tip">支持 .xlsx / .xls，自动检测 package_name 列 — 拖拽即可，懒人福音 😎</span>
+          <span class="panel-title">批量 Excel 排查</span>
+          <span class="tip">支持 .xlsx / .xls，自动检测 package_name 列 — 拖拽即可，懒人福音 </span>
         </div>
       </template>
 

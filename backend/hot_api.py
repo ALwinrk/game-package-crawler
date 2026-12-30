@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 
 from backend import hot, hot_sync, artwork, hot_queue as queue
 from backend.config import get_settings
-from backend.cron.fixed import ZONE, claim, TIMES
+from backend.cron.fixed import ZONE, claim, TIMES, RESERVE_TIMES
 from backend.core import bridge
 from backend.db.database import get_connection
 
@@ -40,6 +40,35 @@ async def sync(body: dict):
         hot_sync.config.write_text(url, encoding="utf8")
     hot_sync.wake.set()
     return {"ok": True}
+
+
+@router.post("/workbooks/import")
+async def upload_workbook(request: Request, scope:str="recent"):
+    from urllib.parse import unquote
+    filename=unquote(request.headers.get("x-workbook",""))
+    import tempfile
+    if not filename.lower().endswith(".xlsx") or len(filename)>255 or "/" in filename or chr(92) in filename or scope not in ("all","recent"):
+        raise HTTPException(400,"请选择 .xlsx 工作簿")
+    if hot_sync.status["busy"] or hot_sync.wake.is_set():
+        raise HTTPException(409,"已有同步任务")
+    hot_sync.status.update(busy=True,total=0,completed=0,failed=[],scope="",latest="",message="正在读取本地 Excel")
+    try:
+        with tempfile.SpooledTemporaryFile(max_size=8*1024**2) as stream:
+            async for chunk in request.stream():
+                if stream.tell()+len(chunk)>128*1024**2:
+                    raise HTTPException(413,"工作簿超过 128 MB")
+                stream.write(chunk)
+            stream.seek(0)
+            return await asyncio.to_thread(hot_sync.import_book,stream,filename,scope)
+    except HTTPException:
+        hot_sync.status.update(message="导入中止")
+        raise
+    except Exception as exc:
+        msg=str(exc) if str(exc) in ("未找到有效日期分表","文件早于已记录的最新日期，未覆盖数据","近 30 天没有日期分表，请选择全部日期","解压后工作簿过大") else "无法读取文件，请检查是否为有效且未加密的 XLSX"
+        hot_sync.status.update(message=msg)
+        raise HTTPException(400,msg)
+    finally:
+        hot_sync.status.update(busy=False)
 
 
 @router.get("")
@@ -411,9 +440,13 @@ async def standalone(i):
     return message
 
 
-async def start(mode,ids=None):
+async def start(mode,ids=None,audience=3):
     global running,message,last_start,_command,_task
-    if running:return "已有排查或图标补全任务"
+    if running:
+        if mode=="auto" and not _command and get_settings().hot_auto:
+            note=await asyncio.to_thread(queue.prepare,mode,None,audience,True)
+            if not note:return "已合并至当前自动队列"
+        return "已有排查或图标补全任务"
     if mode=="auto" and not get_settings().hot_auto:return "本轮排查 0 个包名"
     running=True
     launched=False
@@ -424,7 +457,7 @@ async def start(mode,ids=None):
             return await standalone(ids[0])
         if mode not in ("resume","single"):
             await asyncio.to_thread(match_local)
-        note=await asyncio.to_thread(queue.prepare,mode,ids)
+        note=await asyncio.to_thread(queue.prepare,mode,ids,audience)
         if note:return note
         job=await asyncio.to_thread(queue.status)
         _command=""
@@ -467,7 +500,7 @@ async def job(action:str,ids:list[int]):
 @router.get("/schedule")
 def schedule():
     cfg=get_settings()
-    return dict(job=queue.status(),hot=cfg.hot_auto,lists=cfg.auto_collect,running=running,message=message,times=TIMES)
+    return dict(job=queue.status(),hot=cfg.hot_auto,lists=cfg.auto_collect,running=running,message=message,times=TIMES,reserve_times=RESERVE_TIMES)
 
 
 @router.post("/schedule/control")
@@ -489,14 +522,18 @@ async def monitor():
     while True:
         try:
             now=datetime.now(ZONE)
-            if await asyncio.to_thread(claim,"hot",now) and get_settings().hot_auto:
+            slot=now.strftime("%H:%M")
+            audience=0
+            if slot in RESERVE_TIMES and await asyncio.to_thread(claim,"reserve",now):audience|=1
+            if slot in TIMES and await asyncio.to_thread(claim,"hot",now):audience|=2
+            if audience and get_settings().hot_auto:
                 # Let the 10:10 sheet import finish before reading the local roster.
                 if now.strftime("%H:%M")==TIMES[0]:
                     await asyncio.sleep(16)
                     for _ in range(30):
                         if not hot_sync.status["busy"] or not get_settings().hot_auto:break
                         await asyncio.sleep(2)
-                if get_settings().hot_auto:await start("auto")
+                if get_settings().hot_auto:await start("auto",audience=audience)
             if bridge.session:
                 info=await asyncio.to_thread(status)
                 key=(bridge.session,info["seq"],info["pending"])

@@ -108,3 +108,32 @@ async def test_full_and_single_449(tmp_path,monkeypatch):
     assert result["message"]=="任务已启动"
     await hot_api._task
     assert checked==["app.g3"] and q.status()["total"]==1
+
+
+def test_reservation_schedule(tmp_path,monkeypatch):
+    from backend import hot_queue as q
+    monkeypatch.setattr(hot,'DB',tmp_path/'schedule.db')
+    hot.init()
+    q.init()
+    slots=[]
+    for m in range(1440):
+        now=datetime(2026,12,28,m//60,m%60,tzinfo=fixed.ZONE)
+        if fixed.claim("reserve",now):
+            slots.append(now.strftime("%H:%M"))
+            assert not fixed.claim("reserve",now)
+    assert slots==["10:00","14:00","17:00"]
+    with hot.db() as c:
+        c.executemany("INSERT INTO games(k,name,pkg,res,low) VALUES(?,?,?,?,0)",
+                      [('a','A','com.Res',1),('b','B','com.Live',0),('c','C','com.RES',1)])
+    assert not q.prepare("auto",audience=1)
+    assert q.status()["total"]==1 and q.next_item()[0]=="com.res"
+    assert not q.prepare("auto",audience=2,append=True)
+    assert q.status()["total"]==2
+    q.skip("com.res")
+    assert q.next_item()[0]=="com.live"
+    q.state("done","")
+    assert not q.prepare("auto",audience=2)
+    assert q.status()["total"]==1 and q.next_item()[0]=="com.live"
+    q.state("done","")
+    assert not q.prepare("auto",audience=3)
+    assert q.status()["total"]==2

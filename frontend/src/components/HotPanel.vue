@@ -7,11 +7,12 @@
         </p>
       </div>
       <el-button @click="settings=true">只读同步设置</el-button>
-      <el-button type="primary" :loading="meta.sync?.busy" @click="sync('')">重扫近 30 天</el-button>
+      <el-button :loading="meta.sync?.busy" @click="sync('')">同步已配置表格</el-button>
+      <el-button type="primary" :disabled="meta.sync?.busy" @click="pick=true"><el-icon><FolderOpened/></el-icon>　导入 Excel</el-button>
     </header>
     <div v-if="meta.report" class="sync-report">
       <b>{{meta.report.mode}}同步结果 · {{meta.report.stamp}}</b>
-      <span>{{meta.report.message}} · 成功读取 {{meta.report.success}} / {{meta.report.total}} 张分表</span>
+      <span v-if="meta.report.scope">{{meta.report.scope}} · {{meta.report.latest}}</span><span>{{meta.report.message}} · 成功读取 {{meta.report.success}} / {{meta.report.total}} 张分表</span>
       <strong v-if="meta.report.success || meta.report.names.length">新增 {{meta.report.names.length}} 款</strong>
       <el-button size="small" @click="showReport=true">查看同步结果</el-button>
     </div>
@@ -63,7 +64,7 @@
           <div class="identity">
             <img v-if="r.pkg && (r.cached||r.icon) && !failed.has(r.id)" :key="r.pkg+epoch" width="48" height="48" style="border-radius:9px;object-fit:cover" loading="lazy" decoding="async" referrerpolicy="no-referrer" :src="'/api/artwork/'+encodeURIComponent(r.pkg.trim())" @load="loaded.add(r.id)" @error="failed.add(r.id)">
             <el-avatar v-else shape="square" :size="48" :title="r.icon_error || (!r.pkg?'待匹配包名':failed.has(r.id)?'图片加载失败':'待补全')">{{r.name.slice(0,1)}}</el-avatar>
-            <div><strong>{{r.name}}</strong><br><small>{{r.pkg||'待匹配'}}</small></div>
+            <div><strong>{{r.name}}</strong><br><button v-if="r.pkg" class="pkg-copy" :title="'复制包名 '+r.pkg" @click.stop="copy(r.pkg.trim())"><code>{{r.pkg}}</code><el-icon><CopyDocument/></el-icon>复制</button><small v-else>待匹配</small></div>
           </div>
         </template>
       </el-table-column>
@@ -85,10 +86,23 @@
       </template></el-table-column>
     </el-table>
     <el-pagination v-model:current-page="page" layout="prev,pager,next" :page-size="50" :total="total" @current-change="load"/>
+    <el-dialog v-model="pick" title="导入热游工作簿" width="min(490px,94vw)" append-to-body :close-on-click-modal="false" :show-close="!importing" :close-on-press-escape="!importing">
+      <label class="xlsx-file"><el-icon><Document/></el-icon> {{excel?.name||'选择本机 .xlsx 文件'}}
+        <input type="file" accept=".xlsx" :disabled="importing" @change="chooseExcel">
+      </label>
+      <p>首次导入范围</p>
+      <el-radio-group v-model="scope" :disabled="importing">
+        <el-radio value="recent">近 30 天</el-radio>
+        <el-radio value="all">全部日期</el-radio>
+      </el-radio-group>
+      <p>仅读取各日期分表的「国外游戏」。选择全部日期成功建档后，同名文件只读取最新一天，包含当天修订。近 30 天建档后仍可补读一次全部日期。</p>
+      <p v-if="importing">正在读取 {{meta.sync?.completed||0}} / {{meta.sync?.total||'…'}} 张分表</p>
+      <template #footer><el-button :disabled="importing" @click="pick=false">取消</el-button><el-button type="primary" :disabled="!excel" :loading="importing" @click="importExcel">开始读取</el-button></template>
+    </el-dialog>
     <el-dialog v-model="settings" title="金山文档 · 仅读取国外游戏" width="min(520px,94vw)" append-to-body>
-      <p>粘贴分享链接，仅保存到本机。首次扫描近 30 天，之后每半小时检查新表，最近一周每天复查。原文档不会被修改。</p>
+      <p>粘贴分享链接，仅保存到本机。在线同步默认扫描近 30 天。原文档不会被修改。</p>
       <el-input v-model="url" placeholder="https://www.kdocs.cn/l/…" type="password" show-password/>
-      <p>也可以不设置链接，将 WPS 同步的工作簿放在程序目录 data/hot.xlsx。</p>
+      <p>未设置链接时，定时同步读取 data/hot.xlsx。可先从「导入 Excel」选择该文件建立全日期基准。</p>
       <template #footer><el-button type="primary" @click="sync(url.trim())">保存并同步</el-button></template>
     </el-dialog>
   </section>
@@ -102,6 +116,30 @@ const store=useAppStore(),emit=defineEmits(['count'])
 const filters={'':'全部记录',pending:'待处理',active:'热游监控',reserve:'预约监控',live:'已可安装',match:'待匹配',paused:'已暂停'}
 const mode=ref(''),q=ref(''),page=ref(1),total=ref(0),items=ref<any[]>([]),meta=ref<any>({})
 const schedulePanel=ref<InstanceType<typeof FixedSchedule>>()
+const pick=ref(false),importing=ref(false),scope=ref('recent'),excel=ref<File>()
+function chooseExcel(e:Event){
+  const input=e.target as HTMLInputElement
+  excel.value=input.files?.[0]
+  input.value=''
+}
+async function importExcel(){
+  const file=excel.value
+  if(!file||importing.value)return
+  importing.value=true
+  try{
+    const query=new URLSearchParams({scope:scope.value})
+    const r=await fetch(store.apiBase+'/api/hot/workbooks/import?'+query,{method:'POST',headers:{'X-Hot':'1','X-Workbook':encodeURIComponent(file.name),'Content-Type':'application/octet-stream'},body:file})
+    const v=await r.json()
+    if(!r.ok)throw Error(v.detail||'读取失败')
+    meta.value.report=v
+    pick.value=false
+    excel.value=undefined
+    showReport.value=true
+    page.value=1
+    await poll()
+  }catch(e:any){ElMessage.error(e.message)}
+  finally{importing.value=false}
+}
 const showReport=ref(false)
 const settings=ref(false),url=ref('')
 const loaded=ref(new Set<number>()),failed=ref(new Set<number>()),filling=ref(false)
@@ -154,12 +192,31 @@ async function act(r:any,op:string,pkg=''){
 async function match(r:any){
   try{const {value}=await ElMessageBox.prompt('确认区服和版本。更换包名将重建基准。',r.name,{inputValue:r.pkg});await act(r,'match',value)}catch{}
 }
-async function copy(s:string){await navigator.clipboard.writeText(s);ElMessage.success('已复制')}
+async function copy(s:string){
+  try{await navigator.clipboard.writeText(s)}
+  catch{
+    const node=document.createElement('textarea')
+    node.value=s
+    document.body.appendChild(node)
+    try{node.select();if(!document.execCommand('copy'))throw Error()}
+    catch{ElMessage.error('复制失败，请手动选择包名');return}
+    finally{node.remove()}
+  }
+  ElMessage.success('已复制')
+}
 watch(()=>store.activeTab,x=>{if(x==='hot')load()})
 onMounted(()=>{poll();polling=window.setInterval(poll,15000)})
 onUnmounted(()=>{clearInterval(polling);clearTimeout(debounce)})
 </script>
 <style scoped>
+.pkg-copy{display:inline-flex;gap:5px;align-items:center;border:0;background:none;color:var(--color-primary);font-size:12px;cursor:pointer;padding:2px 0;max-width:100%;white-space:nowrap}
+.pkg-copy code{color:var(--text-secondary);font:12px/1.6 Consolas,monospace;white-space:normal;overflow-wrap:anywhere;text-align:left}
+.pkg-copy:hover code{color:inherit;text-decoration:underline}
+.xlsx-file{display:flex;align-items:center;gap:10px;position:relative;padding:18px;border:1px dashed var(--color-primary);border-radius:5px;margin:6px 0 18px;color:var(--color-primary);overflow-wrap:anywhere}
+.xlsx-file input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+.xlsx-file:focus-within{outline:2px solid var(--color-primary)}
+p{line-height:1.7}
+
 .sync-report{display:flex;align-items:center;flex-wrap:wrap;gap:10px;background:var(--el-fill-color-light);padding:10px 14px;margin:10px 0;border-radius:8px;font-size:13px}.sync-report strong{color:var(--el-color-success)}
 .hot{padding:16px;min-width:0}
 header,.bar,.identity{display:flex;align-items:center;gap:12px;flex-wrap:wrap}

@@ -186,3 +186,10 @@ def test_http_errors(monkeypatch):
     monkeypatch.setattr(t.requests, "get", timeout)
     with pytest.raises(TimeoutError, match="超时"):
         t._read("https://apkcombo.com/")
+
+
+def test_lazy_card_artwork():
+    html="""<a class="nu-category-app" href="/zh/demo/org.game/" title="Demo">
+        <img src="/placeholder.png"><picture><source data-srcset="//apkcombo.com/img/demo.webp 1x, /big.webp 2x">
+        <img src="data:image/png;base64,abcd"></picture></a>"""
+    assert listings(html,"combo")[0]["icon_url"]=="https://apkcombo.com/img/demo.webp"

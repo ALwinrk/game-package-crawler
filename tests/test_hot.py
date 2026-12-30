@@ -219,6 +219,12 @@ def test_panel(isolated):
             page.route("**/*", handle)
             page.goto("http://127.0.0.1:8000/#hot")
             page.get_by_text("Example Demo", exact=True).first.wait_for(timeout=10000)
+            page.context.grant_permissions(["clipboard-read","clipboard-write"])
+            page.locator(".pkg-copy").first.click()
+            assert page.evaluate("navigator.clipboard.readText()")=="org.example.demo"
+            page.get_by_text("导入 Excel",exact=False).first.click()
+            page.get_by_text("全部日期",exact=True).first.wait_for(timeout=5000)
+            page.keyboard.press("Escape")
             page.get_by_text("只读同步设置", exact=True).click()
             page.get_by_placeholder("https://www.kdocs.cn/l/…").wait_for(timeout=5000)
 
@@ -285,3 +291,71 @@ def test_filter_and_report_447(isolated,monkeypatch):
     sync.save("y","2026-12-29",rows[:4])
     h.init()
     assert api.status()["report"]["names"]==[]
+
+
+def test_book_history_by_name(isolated,tmp_path,monkeypatch):
+    from openpyxl import Workbook
+    w=Workbook()
+    w.active.title="2020-01-01"
+    w.active.append(header)
+    w.active.append(row("Old",500,pkg="org.demo.Old"))
+    for title in ("2020-02-20","2020-02-20 (2)"):
+        sheet=w.create_sheet(title)
+        sheet.append(header)
+        sheet.append(row("Latest",600))
+    path=tmp_path/"input.xlsx"
+    def read(name):
+        w.save(path)
+        monkeypatch.setattr(sync,"status",dict(completed=0,failed=[]))
+        sync.local(True,path,name,"all")
+        return sync.status["completed"]
+    assert read("A.xlsx")==3
+    w.active.append(row("Ignored",200))
+    sheet.append(row("Revision",500))
+    assert read("a.XLSX")==2
+    with h.db() as c:
+        names={r[0] for r in c.execute("SELECT name FROM entries")}
+    assert names=={"Old","Latest","Revision"}
+    assert read("B.xlsx")==3
+    invalid=w.create_sheet("2020-02-21")
+    assert read("C.xlsx")==4 and sync.status["failed"]
+    invalid.append(header)
+    invalid.append(row("More",400))
+    assert read("C.xlsx")==4 and not sync.status["failed"]
+    assert read("C.xlsx")==1
+
+
+def test_reservation_markers():
+    records=h.parse([header,row("A",200,"預約"),row("B",300,"pre-registration"),
+                     row("C",400,"预约结束，已上架")])
+    assert [records[k][1] for k in ("a","b","c")]==[1,1,0]
+
+
+@pytest.mark.skipif(not os.getenv("TEST_CHROMIUM"),reason="Chromium required")
+def test_daily_cached_art_and_pending_labels():
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from playwright.sync_api import sync_playwright
+    dist=Path("frontend/dist")
+    if not (dist/"index.html").exists():pytest.skip("build frontend")
+    daily={}
+    for i,source in enumerate(("apkpure","apkpure_intl","apkcombo_new","apkcombo","apkcombo_trending","apkvision_updated","apkvision_new")):
+        daily[source]=[dict(id=i+1,app_name="Demo"+str(i),package_name="" if i>=5 else "com.Demo.game"+str(i),
+            icon_url="https://apkvision.org/demo.png" if i>=5 else "",detail_url="https://apkvision.org/game/"+str(i))]
+    def handle(route):
+        path=urlsplit(route.request.url).path
+        if path=="/":return route.fulfill(path=dist/"index.html",content_type="text/html")
+        if path.startswith("/assets/"):
+            return route.fulfill(path=dist/path[1:],content_type="text/javascript" if path.endswith(".js") else "text/css")
+        if path.startswith("/api/artwork/"):
+            return route.fulfill(content_type="image/svg+xml",body='<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="green"/></svg>')
+        return route.fulfill(json={"/api/ready":{"status":"ready"},"/api/daily-updates":daily}.get(path,{}))
+    with sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=os.environ["TEST_CHROMIUM"]) as b:
+            page=b.new_page(viewport=dict(width=1560,height=1100))
+            page.route("**/*",handle)
+            page.goto("http://127.0.0.1:8000/")
+            for i in range(7):
+                page.locator(".catalog nav button").nth(i+2).click()
+                page.wait_for_function("i=>document.querySelector('.game .name')?.textContent==='Demo'+i && document.querySelector('.game img')?.naturalWidth===48",arg=i,timeout=6000)
+                assert (page.locator(".game .pkg").first.inner_text()=="玩家移植（port）")== (i>=5)

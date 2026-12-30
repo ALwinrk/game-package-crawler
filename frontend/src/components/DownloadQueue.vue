@@ -3,7 +3,7 @@
     <el-card shadow="never" class="dl-card">
       <template #header>
         <div class="panel-header">
-          <span class="panel-title">📥 下载队列</span>
+          <span class="panel-title">下载队列</span>
           <el-button :icon="Refresh" size="small" @click="refresh" :loading="refreshing" round>
             刷新
           </el-button>
@@ -12,7 +12,7 @@
 
       <!-- 空状态 -->
       <div v-if="!store.downloadTasks.length" class="empty-dl">
-        <div class="empty-icon">📭</div>
+        <div class="empty-icon"></div>
         <p>暂无下载任务</p>
         <p class="empty-sub">去包名排查页面获取下载链接吧~</p>
       </div>
@@ -51,10 +51,10 @@
           <div class="dl-card-footer">
             <span v-if="task.status === 'downloading'" class="dl-speed">
               {{ formatSize(task.downloaded_size) }} / {{ formatSize(task.total_size) }}
-              <span class="dl-speed-val">⚡ {{ task.speed || '...' }}</span>
+              <span class="dl-speed-val">{{ task.speed || '...' }}</span>
             </span>
             <span v-else-if="task.status === 'completed'" class="dl-done">✅ 下载完成</span>
-            <span v-else-if="task.error" class="dl-err">😵 {{ task.error }}</span>
+            <span v-else-if="task.error" class="dl-err">{{ task.error }}</span>
             <div class="dl-actions">
               <el-button
                 v-if="task.status === 'paused'"

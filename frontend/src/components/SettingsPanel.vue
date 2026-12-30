@@ -4,7 +4,7 @@
     <el-card shadow="never" class="settings-card">
       <template #header>
         <div class="card-header">
-          <span>🎨 界面主题</span>
+          <span>界面主题</span>
           <el-switch
             :model-value="store.darkMode"
             :active-icon="Moon"
@@ -19,13 +19,13 @@
     <!-- 系统设置 -->
     <el-card shadow="never" class="settings-card">
       <template #header>
-        <span class="card-title">⚙️ 系统设置</span>
+        <span class="card-title">系统设置</span>
       </template>
 
       <el-form :model="config" label-width="150px" label-position="left">
         <!-- 代理 + 下载路径 -->
         <div class="setting-group">
-          <div class="group-title">🌐 网络</div>
+          <div class="group-title">网络</div>
           <el-form-item label="代理地址">
             <el-input v-model="config.proxy" placeholder="留空自动读取 Windows 系统代理" class="glow-input">
               <template #append>
@@ -47,7 +47,7 @@
 
         <!-- 并发 -->
         <div class="setting-group">
-          <div class="group-title">⚡ 并发控制</div>
+          <div class="group-title">并发控制</div>
           <el-row :gutter="16">
             <el-col :span="8">
               <el-form-item label="爬虫并发数">
@@ -82,7 +82,7 @@
         </div>
         <!-- 重试 + 超时 -->
         <div class="setting-group">
-          <div class="group-title">⏱️ 重试 & 超时</div>
+          <div class="group-title">重试 & 超时</div>
           <el-row :gutter="16">
             <el-col :span="8">
               <el-form-item label="重试次数">
@@ -116,7 +116,7 @@
 
         <!-- 站点 -->
         <div class="setting-group">
-          <div class="group-title">📡 启用站点</div>
+          <div class="group-title">启用站点</div>
           <el-form-item label="">
             <el-checkbox-group v-model="config.enabled_sites">
               <el-checkbox value="google_play" label="Google Play" />
@@ -130,7 +130,7 @@
 
         <!-- GP Cookie -->
         <div class="setting-group">
-          <div class="group-title">🍪 Google Play</div>
+          <div class="group-title">Google Play</div>
           <el-form-item label="Cookie 文件">
             <el-input v-model="config.google_play_cookie_path" placeholder="留空则不使用 Cookie" class="glow-input" />
           </el-form-item>
@@ -139,7 +139,7 @@
         <!-- 操作 -->
         <el-form-item>
           <el-button type="primary" :icon="Check" @click="saveConfig" :loading="saving" round>
-            💾 保存设置
+            保存设置
           </el-button>
           <el-button :icon="RefreshRight" @click="loadConfig" round>
             重新加载
@@ -155,7 +155,7 @@
     <el-card shadow="never" class="settings-card">
       <template #header>
         <div class="panel-header">
-          <span class="card-title">🧠 版本记忆管理</span>
+          <span class="card-title">版本记忆管理</span>
           <el-button :icon="Refresh" size="small" @click="loadMemo" :loading="memoLoading" round>
             刷新
           </el-button>
@@ -163,7 +163,7 @@
       </template>
 
       <div v-if="!memoList.length" class="empty-memo">
-        <span>🧠</span>
+        <span></span>
         <p>暂无记忆数据，排查完成后会自动记录 ✨</p>
       </div>
 
@@ -189,7 +189,7 @@
     <!-- v3.6: 系统公告设置 -->
     <el-card shadow="never" class="settings-card">
       <template #header>
-        <span class="card-title">📢 系统公告</span>
+        <span class="card-title">系统公告</span>
       </template>
       <el-form :model="config" label-width="100px" label-position="left">
         <el-form-item label="启用公告">
@@ -209,7 +209,7 @@
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :icon="Check" @click="saveConfig" :loading="saving" round>
-            💾 保存设置
+            保存设置
           </el-button>
         </el-form-item>
       </el-form>

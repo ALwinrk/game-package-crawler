@@ -32,7 +32,7 @@
           </el-tag>
           <span v-if="result.version_name_compare" class="compare-detail">{{ result.version_name_compare }}</span>
           <span v-if="result.version_code_compare" class="compare-detail">{{ result.version_code_compare }}</span>
-          <span v-if="result.error" class="error-text">😵 {{ result.error }}</span>
+          <span v-if="result.error" class="error-text">{{ result.error }}</span>
         </div>
       </template>
 
@@ -43,7 +43,7 @@
           <span class="app-pkg-name">({{ result.package }})</span>
         </div>
         <div v-if="result.whats_new" class="app-whats-new">
-          <div class="whats-new-label">📝 更新内容：</div>
+          <div class="whats-new-label">更新内容：</div>
           <div class="whats-new-body">{{ result.whats_new }}</div>
         </div>
         <div v-else class="app-whats-new empty-whats-new">
@@ -103,7 +103,7 @@
                 link
                 @click="openDetailUrl(row.detail_url, row.source)"
               >
-                🌐 详情页
+                详情页
               </el-button>
             </el-tooltip>
 
