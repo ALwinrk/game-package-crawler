@@ -84,7 +84,7 @@
     <div class="games" :class="{single}" :style="spacer" :aria-busy="loading">
       <article v-for="row in rendered" :key="row.package_name||row.detail_url" class="game" :title="[row.app_name,row.package_name,row.version_name,row.sources].filter(Boolean).join(' · ')">
         <div class="icon" :title="iconReasons.get(row.id)||undefined">
-          <img v-if="iconFor(row)" :key="iconFor(row)" :src="iconFor(row)" :alt="row.app_name" loading="lazy"
+          <img v-if="iconFor(row)" :key="iconFor(row)" v-art="{url:iconFor(row),local:row.local_icon}" :alt="row.app_name" width="48" height="48"
             decoding="async" referrerpolicy="no-referrer" @load="displayed.set(row.id,true)" @error="failedIcon($event);displayed.set(row.id,false)">
           <span v-else :title="row.app_name">{{row.app_name?.slice(0,1)}}</span>
         </div>
@@ -123,6 +123,7 @@ interface GameItem {
   first_seen?: string
   versions?: number
   app_name: string
+  local_icon?: boolean
   icon_url: string
   detail_url: string
   package_name: string
@@ -289,6 +290,56 @@ async function fillMissing(){
   }catch{fillNote.value='已中止，请检查服务连接、缓存设置或其他补全任务'}
   finally{await readIcons();fillingIcons.value=false}
 }
+// Let cached rows bypass slow image hosts. Queue only icons near the viewport.
+const waiting=new Set<HTMLImageElement>()
+const activeImages=new Set<HTMLImageElement>()
+function drain(){
+  for(const img of waiting){
+    if(activeImages.size>=2)break
+    waiting.delete(img)
+    if(!img.isConnected)continue
+    activeImages.add(img)
+    img.src=img.dataset.art!
+  }
+}
+const near=new IntersectionObserver(entries=>{
+  for(const entry of entries){
+    const img=entry.target as HTMLImageElement
+    if(!img.isConnected||img.hasAttribute('src'))continue
+    if(entry.isIntersecting)waiting.add(img)
+    else waiting.delete(img)
+  }
+  drain()
+},{rootMargin:'100px'})
+function releaseImage(e:Event){
+  const img=e.target as HTMLImageElement
+  near.unobserve(img)
+  activeImages.delete(img)
+  drain()
+}
+const vArt={
+  mounted(img:HTMLImageElement,{value}:{value:{url:string,local?:boolean}}){
+    img.addEventListener('load',releaseImage)
+    img.addEventListener('error',releaseImage)
+    if(value.local){
+      img.loading='lazy'
+      img.fetchPriority='high'
+      img.src=value.url
+    }else{
+      img.dataset.art=value.url
+      near.observe(img)
+    }
+  },
+  beforeUnmount(img:HTMLImageElement){
+    near.unobserve(img)
+    waiting.delete(img)
+    activeImages.delete(img)
+    img.removeEventListener('load',releaseImage)
+    img.removeEventListener('error',releaseImage)
+    queueMicrotask(drain)
+  }
+}
+onUnmounted(()=>{near.disconnect();waiting.clear();activeImages.clear()})
 const failedIcons=reactive(new Set<string>())
 const icons=computed(()=>{
   const lookup=new Map<string,Set<string>>()

@@ -90,7 +90,7 @@ def listing(q: str = "", mode: str = "", page: int = 1):
         identity="coalesce(nullif(lower(trim(pkg)),''),'#'||id)"
         total=c.execute(f"SELECT count(DISTINCT {identity}) FROM games WHERE "+where,args).fetchone()[0]
         rows=c.execute(f"""WITH ranked AS (SELECT *,row_number() OVER(
-            PARTITION BY {identity} ORDER BY pending DESC,n DESC,id) AS rn FROM games WHERE {where})
+            PARTITION BY {identity} ORDER BY day DESC,n DESC,pending DESC,id) AS rn FROM games WHERE {where})
             SELECT * FROM ranked WHERE rn=1 ORDER BY pending DESC,n DESC,id LIMIT 50 OFFSET ?""",
             (*args,50*(max(1,min(page,100000))-1))).fetchall()
         items=[]
@@ -182,7 +182,7 @@ def match_local():
             if len(pkgs) == 1:
                 c.execute(
                     """UPDATE games SET pkg=? WHERE k=? AND pkg='' AND manual=0
-                 AND NOT EXISTS(SELECT 1 FROM entries WHERE k=? AND pkg!='')""",
+                 AND NOT EXISTS(SELECT 1 FROM entries WHERE alias=? AND pkg!='')""",
                     (next(iter(pkgs)), k, k),
                 )
 

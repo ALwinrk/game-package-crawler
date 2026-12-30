@@ -176,15 +176,35 @@ def describe(exc):
 
 
 
+@lru_cache(maxsize=128)
+def small_png(p,stamp,size):
+    return p.read_bytes()
+
+
+def local_bytes(p):
+    try:
+        st=p.stat()
+        key=(p,st.st_mtime_ns,st.st_size)
+        if valid_png(*key):
+            return small_png(*key) if st.st_size<=131072 else p.read_bytes()
+    except OSError:
+        pass
+    return None
+
+
 async def load(pkg,manual=False,known=None):
     pkg=pkg.strip().lower()
     p=path(pkg)
-    async with locks[int(p.stem[:2],16)%64]:
-        if get_settings().icon_cache_mb and await asyncio.to_thread(cached,p):
-            try:
-                return await asyncio.to_thread(p.read_bytes)
-            except OSError:
-                pass
+    lock=locks[int(p.stem[:2],16)%64]
+    enabled=get_settings().icon_cache_mb
+    # A slow network download in the same lock bucket must not block disk hits.
+    if enabled:
+        data=await asyncio.to_thread(local_bytes,p)
+        if data:return data
+    async with lock:
+        if enabled and p.is_file():
+            data=await asyncio.to_thread(local_bytes,p)
+            if data:return data
         if not manual and failure(p):return
         urls=known if known is not None else await asyncio.to_thread(sources,pkg)
         if not urls:return

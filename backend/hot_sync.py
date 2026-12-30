@@ -129,7 +129,7 @@ def local(full,source=None,filename=None,scope="recent"):
                 try:
                     sheet=wb[title]
                     sheet.reset_dimensions()
-                    keys.update(hot.ingest(c,prefix+title,day,sheet.iter_rows(max_col=9,values_only=True)))
+                    keys.update(hot.ingest(c,prefix+title,day,sheet.iter_rows(values_only=True)))
                 except ValueError:
                     status["failed"].append(title)
                 status["completed"]+=1
@@ -295,11 +295,12 @@ def begin_sync():
 def additions(before,after):
     keys={k for k,_,_ in before}
     packages={pkg for _,pkg,_ in before if pkg}
+    unbound={hot.name_key(name) for _,pkg,name in before if not pkg}
     # A pre-existing game gaining a package during sync is still not new.
     packages.update(pkg for k,pkg,_ in after if k in keys and pkg)
     names=[]
     for k,pkg,name in after:
-        if k in keys or (pkg and pkg in packages) or hot.excluded(name):
+        if k in keys or (pkg and hot.name_key(name) in unbound) or (pkg and pkg in packages) or hot.excluded(name):
             continue
         names.append(name)
         if pkg:packages.add(pkg)

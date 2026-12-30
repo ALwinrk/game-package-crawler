@@ -689,6 +689,13 @@ def _daily_snapshot(
 
     settings = get_settings()
 
+    from backend import artwork
+    def local_icon(r):
+        if not settings.icon_cache_mb:return False
+        pkg=r["package_name"]
+        if pkg.startswith("@") and r["detail_url"]:pkg=artwork.pending_key(r["detail_url"])
+        return bool(pkg and artwork.path(pkg).is_file())
+
     # v3.4: 每个源使用独立的展示上限
     _display_limits = {
         "apkpure": getattr(settings, "apkpure_display_limit", 90),
@@ -718,6 +725,7 @@ def _daily_snapshot(
                 {
                     "app_name": r["app_name"],
                     "id": r["id"],
+                    "local_icon": local_icon(r),
                     "first_seen": r["discovered"] or "",
                     "versions": r["versions"],
                     "icon_url": r["icon_url"] or "",

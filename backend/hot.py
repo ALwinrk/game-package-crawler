@@ -15,6 +15,7 @@ DB = Path("data/hot.db")
 PKG = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)+", re.ASCII)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hot_reports(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hot_aliases(alias TEXT,pkg TEXT COLLATE NOCASE,PRIMARY KEY(alias,pkg));
 CREATE TABLE IF NOT EXISTS sheets(title TEXT PRIMARY KEY,day TEXT,checked INTEGER);
 CREATE TABLE IF NOT EXISTS entries(title TEXT,k TEXT,day TEXT,n INTEGER,res INTEGER,pkg TEXT,name TEXT,
  PRIMARY KEY(title,k));
@@ -57,6 +58,19 @@ def init():
         c.execute("DELETE FROM versions WHERE id IN (SELECT id FROM games WHERE excluded_hot(name))")
         c.execute("DELETE FROM alerts WHERE id IN (SELECT id FROM games WHERE excluded_hot(name))")
         c.execute("DELETE FROM games WHERE excluded_hot(name)")
+        if "gid" not in {r[1] for r in c.execute("PRAGMA table_info(entries)")}:
+            c.execute("ALTER TABLE entries ADD COLUMN alias TEXT")
+            c.execute("ALTER TABLE entries ADD COLUMN gid TEXT")
+            c.execute("CREATE INDEX hot_alias ON entries(alias)")
+            c.execute("CREATE INDEX hot_gid ON entries(gid,day DESC)")
+            c.create_function("hot_alias_key",1,name_key)
+            c.execute("UPDATE entries SET alias=hot_alias_key(name)")
+            for row in c.execute("SELECT * FROM games ORDER BY manual DESC,day DESC,n DESC,id").fetchall():
+                if row["pkg"]:
+                    c.execute("INSERT OR IGNORE INTO hot_aliases VALUES(?,?)",(name_key(row["name"]),row["pkg"]))
+                target=identity(row["pkg"],name_key(row["name"]))
+                move_game(c,row,target)
+            rebuild(c,{r[0] for r in c.execute("SELECT DISTINCT alias FROM entries")})
 
 
 def excluded(name):
@@ -122,7 +136,37 @@ def boundary(v):
     )
 
 
-def parse(rows, skipped=None):
+def name_key(name):
+    key=re.sub(r"\s+|\([^()]*(?:开测|上线|预约)[^()]*\)", "", norm(name)).casefold()
+    return re.sub(r"(?<=.)(?:[-_]?\(?(?:版本?|v)?\d+(?:\.\d+)+版?\)?)$","",key) or key
+
+
+def identity(pkg,alias):
+    return "@pkg:"+pkg.strip().lower() if pkg and PKG.fullmatch(pkg.strip()) else alias
+
+
+def move_game(c,row,target):
+    if row["k"]==target:return
+    keep=c.execute("SELECT id FROM games WHERE k=?",(target,)).fetchone()
+    if not keep:
+        c.execute("UPDATE games SET k=? WHERE id=?",(target,row["id"]))
+        return
+    # Retain full prior metadata and colliding version histories for upgrades.
+    c.execute("CREATE TABLE IF NOT EXISTS hot_merged AS SELECT * FROM games WHERE 0")
+    c.execute("INSERT INTO hot_merged SELECT * FROM games WHERE id=?",(row["id"],))
+    c.execute("INSERT OR IGNORE INTO versions SELECT ?,source,base,bc,current,cc FROM versions WHERE id=?",(keep[0],row["id"]))
+    c.execute("UPDATE OR IGNORE alerts SET id=? WHERE id=?",(keep[0],row["id"]))
+    c.execute("""UPDATE games SET pending=max(pending,?),paused=max(paused,?),tracking=max(tracking,?),
+        icon=coalesce(nullif(icon,''),?),launched=max(launched,?),checked=max(checked,?) WHERE id=?""",
+        (row["pending"],row["paused"],row["tracking"],row["icon"],row["launched"],row["checked"],keep[0]))
+    for table in ("versions","alerts"):
+        c.execute(f"CREATE TABLE IF NOT EXISTS hot_merged_{table} AS SELECT * FROM {table} WHERE 0")
+        c.execute(f"INSERT INTO hot_merged_{table} SELECT * FROM {table} WHERE id=?",(row["id"],))
+        c.execute(f"DELETE FROM {table} WHERE id=?",(row["id"],))
+    c.execute("DELETE FROM games WHERE id=?",(row["id"],))
+
+
+def parse(rows, skipped=None, separate=False):
     result = {}
     cols = None
     for row in rows:
@@ -166,13 +210,14 @@ def parse(rows, skipped=None):
             if re.fullmatch(r"\d{1,12}(\.0+)?", value)
             else None
         )
-        key = re.sub(r"\s+|\([^()]*(?:开测|上线|预约)[^()]*\)", "", name).casefold()
-        if not key or len(key) > 180:
-            continue
-        pkg = package(field("链接|地址"))
+        key = name_key(name)
+        if not key or len(key)>180:continue
+        direct=field(r"包名|套件名|(?i:package|applicationid)")
+        pkg=direct if len(direct)<=200 and PKG.fullmatch(direct) else package(direct) or package(field("链接|地址"))
+        if separate and pkg:key+="\x1f"+pkg.lower()
         if key in result:
             old = result[key]
-            if old[2] and pkg and old[2] != pkg:
+            if old[2] and pkg and old[2].lower() != pkg.lower():
                 pkg = "?"
             else:
                 pkg = pkg or old[2]
@@ -186,32 +231,52 @@ def parse(rows, skipped=None):
 
 def ingest(c, title, day, rows):
     skipped=set()
-    items = parse(rows, skipped)
+    items = parse(rows, skipped, True)
     if not items and not skipped:
         raise ValueError("空表，保留旧数据")
-    keys = {r[0] for r in c.execute("SELECT k FROM entries WHERE title=?", (title,))}
+    old=c.execute("SELECT alias,gid FROM entries WHERE title=?", (title,)).fetchall()
+    keys={r[0] for r in old}
+    keys.update((r[1],) for r in old if r[1])
     c.execute("DELETE FROM entries WHERE title=?", (title,))
     c.executemany(
-        "INSERT INTO entries VALUES(?,?,?,?,?,?,?)",
-        ((title, k, day, *v) for k, v in items.items()),
+        "INSERT INTO entries(title,k,day,n,res,pkg,name,alias) VALUES(?,?,?,?,?,?,?,?)",
+        ((title, k, day, *v,name_key(v[3])) for k, v in items.items()),
     )
     c.execute(
         "INSERT OR REPLACE INTO sheets VALUES(?,?,?)", (title, day, int(time.time()))
     )
-    return keys | items.keys()
+    return keys | {name_key(v[3]) for v in items.values()}
 
 
 def rebuild(c, keys):
-    for k in keys:
+    affected={k[0] for k in keys if isinstance(k,tuple)}
+    for alias in keys:
+        if isinstance(alias,tuple):continue
+        group=c.execute("SELECT rowid,gid,pkg FROM entries WHERE alias=?",(alias,)).fetchall()
+        c.executemany("INSERT OR IGNORE INTO hot_aliases VALUES(?,?)",
+                      ((alias,r["pkg"]) for r in group if r["pkg"] and r["pkg"]!="?"))
+        packages={identity(r[0],alias) for r in c.execute("SELECT pkg FROM hot_aliases WHERE alias=?",(alias,))}
+        fallback=next(iter(packages)) if len(packages)==1 else alias
+        if fallback!=alias:
+            old=c.execute("SELECT * FROM games WHERE k=?",(alias,)).fetchone()
+            if old and (not old["pkg"] or identity(old["pkg"],alias)==fallback):
+                move_game(c,old,fallback)
+        for r in group:
+            target=identity(r["pkg"],fallback)
+            affected.add(target)
+            if r["gid"]!=target:
+                if r["gid"]:affected.add(r["gid"])
+                c.execute("UPDATE entries SET gid=? WHERE rowid=?",(target,r["rowid"]))
+    for k in sorted(affected):
         rows = c.execute(
-            "SELECT * FROM entries WHERE k=? ORDER BY day DESC,title", (k,)
+            "SELECT * FROM entries WHERE gid=? ORDER BY day DESC,n DESC,rowid", (k,)
         ).fetchall()
         if not rows or not (rows[0]["res"] or any((x["n"] or 0) > 100 for x in rows)):
             c.execute("UPDATE games SET low=3 WHERE k=?", (k,))
             continue
         latest = rows[0]
-        packages = {x["pkg"] for x in rows if x["pkg"]}
-        pkg = next(iter(packages)) if len(packages) == 1 and "?" not in packages else ""
+        pkg=next((r["pkg"] for r in rows if r["pkg"] and r["pkg"]!="?"),"")
+        packages={pkg} if pkg else set()
         daily = {}
         for x in rows:
             if x["n"] is not None:
@@ -227,7 +292,12 @@ def rebuild(c, keys):
             pkg = current["pkg"]
         if current and not pkg and not packages:
             pkg = current["pkg"]
-        if current and current["pkg"] != pkg:
+        if not pkg and k.startswith("@pkg:"):
+            stored=c.execute("SELECT pkg FROM hot_aliases WHERE alias=? AND pkg=?",(latest["alias"],k[5:])).fetchone()
+            if stored:pkg=stored[0]
+        if current and current["pkg"] and current["pkg"].lower()==pkg.lower():
+            pkg=current["pkg"]
+        if current and current["pkg"].lower() != pkg.lower():
             reset(c, current["id"])
         c.execute(
             """INSERT INTO games(k,name,day,n,res,low,pkg) VALUES(?,?,?,?,?,?,?)
@@ -237,7 +307,7 @@ def rebuild(c, keys):
                 k,
                 latest["name"],
                 latest["day"],
-                next(iter(daily.values()), None),
+                latest["n"],
                 res,
                 0 if res else low,
                 pkg,

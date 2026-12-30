@@ -283,7 +283,7 @@ def test_filter_and_report_447(isolated,monkeypatch):
     rows=[header,row("测试玩家 移植",9999999),row("A網頁版",9999999,"预约"),row("B网页版",8888888),
           row("保留手机版",500),row("同包名别名",300)]
     sync.save("x","2026-12-29",rows)
-    assert len(sync.begin_sync())==2
+    assert len(sync.begin_sync())==1
     assert sync.finish_sync(before,True)["names"]==["保留手机版"]
     before=sync.begin_sync()
     sync.save("x","2026-12-29",rows)
@@ -364,3 +364,19 @@ def test_daily_cached_art_and_pending_labels():
 
             page.get_by_text("图标统计与补全",exact=True).first.click()
             page.wait_for_function("Array.from(document.querySelectorAll('.el-dialog')).some(d=>d.innerText.includes('100.0% (1/1)'))",timeout=6000)
+
+
+def test_identity452(isolated):
+    sync.save("old","2026-01-01",[header,row("绝地求生",800,pkg="com.PUBG.Game")])
+    sync.save("new","2026-01-02",[header,row("绝地求生4.7",200,pkg="")])
+    with h.db() as c:
+        assert [tuple(r) for r in c.execute("SELECT pkg,n FROM games")]==[("com.PUBG.Game",200)]
+    sync.save("next","2026-01-03",[header+["包名"],row("别名",130,pkg="")+["com.PUBG.Game"]])
+    sync.save("later","2026-01-04",[header,row("绝地求生2",666,pkg=""),
+        row("同名",301,pkg="com.region.A"),row("同名",302,pkg="com.region.B")])
+    with h.db() as c:
+        assert dict(c.execute("SELECT pkg,n FROM games"))=={"com.PUBG.Game":130,"":666,"com.region.A":301,"com.region.B":302}
+    sync.save("missing","2026-01-05",[header,row("同名",400,pkg=""),row("绝地求生 v4.8","",pkg="")])
+    with h.db() as c:
+        assert c.execute("SELECT n FROM games WHERE pkg='com.PUBG.Game'").fetchone()[0] is None
+        assert c.execute("SELECT count(*) FROM games WHERE pkg=''").fetchone()[0]==2
