@@ -113,7 +113,7 @@ async def test_preserve_and_recover(tempdb, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pending(tempdb, monkeypatch):
+async def test_pending(tempdb, monkeypatch, vision_clock):
     async def page(url):
         if url.endswith("updated/"):
             return '<a href="/games/racing/blur-136511/">Blur</a>'
@@ -224,3 +224,106 @@ async def test_retired_combo(tempdb, monkeypatch):
         _parse_sources({"sources":["apkcombo"]})
     await t.update_once(True,["apkcombo"])
     assert not t.STATUS
+
+
+@pytest.fixture
+def vision_clock(monkeypatch):
+    from backend.cron import vision_scan as v
+    from types import SimpleNamespace
+    clock = [1000.0]
+    async def wait(seconds):
+        clock[0] += seconds
+    monkeypatch.setattr(v, "time", SimpleNamespace(monotonic=lambda:clock[0]))
+    monkeypatch.setattr(v.asyncio, "sleep", wait)
+    monkeypatch.setattr(v, "_last", 0)
+    monkeypatch.setattr(v, "_blocked_until", 0)
+    monkeypatch.setattr(t.get_settings(),"auto_collect",True)
+    return clock
+
+
+def vision_card(i,age):
+    from backend.cron.fixed import ZONE
+    d = t.datetime.now(ZONE).date()-t.timedelta(days=age)
+    return f'<a href="/games/demo-{i}/"><h2>Demo {i}</h2><time datetime="{d}">date</time><span class="version">v1.0</span></a>'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source",t.VISION)
+async def test_vision_backfill_incremental(tempdb,vision_clock,monkeypatch,source):
+    from backend.cron import vision_scan as v
+    root = next(t.endpoints(source))[1]
+    calls=[]
+    pages = {root:vision_card(1,0)+f'<a rel="next" href="{root}page/2/">Next</a>',
+             root+"page/2/":vision_card(2,3)+vision_card(3,2)+'<a href="../3/">3</a>',
+             root+"page/3/":vision_card(4,4)+'<a href="../4/">4</a>'}
+    async def fetch(url):
+        calls.append((url,vision_clock[0]))
+        return pages[url]
+    monkeypatch.setattr(t,"_fetch_page",fetch)
+    token=t.bridge.automatic.set(True)
+    try:
+        await t.update_once(False,[source])
+        assert [i[0] for i in calls]==list(pages)
+        assert all(b[1]-a[1]>=12 for a,b in zip(calls,calls[1:]))
+        assert len(t._load_existing_packages(source))==2
+        assert v.state(source)["complete"]
+        calls.clear()
+        await t.update_once(False,[source])
+        assert len(calls)==1
+        pages[root]=vision_card(5,0)+pages[root]
+        calls.clear()
+        await t.update_once(False,[source])
+        assert len(calls)==2 and len(t._load_existing_packages(source))==3
+    finally:
+        t.bridge.automatic.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_vision_cooldown_resume(tempdb,vision_clock,monkeypatch):
+    from backend.cron import vision_scan as v
+    source=t.VISION[0]
+    root=next(t.endpoints(source))[1]
+    calls=[]
+    async def fetch(url):
+        calls.append(url)
+        if url.endswith("3/"):
+            if len(calls)==3:
+                raise PermissionError("HTTP 429")
+            return vision_card(3,5)
+        n=2 if url.endswith("2/") else 1
+        return vision_card(n,0)+f'<a href="{root}page/{n+1}/" rel="next">Next</a>'
+    monkeypatch.setattr(t,"_fetch_page",fetch)
+    token=t.bridge.automatic.set(True)
+    try:
+        await t.update_once(False,[source])
+        assert len(calls)==3 and len(t._load_existing_packages(source))==2
+        assert all([await t.is_circuit_open(s) for s in t.VISION])
+        assert not v.state(source).get("complete")
+        with db.get_connection() as c:
+            c.execute("UPDATE daily_updates_circuit_breaker SET open_until='2000-01-01T00:00:00'")
+        vision_clock[0]+=100000
+        await t.update_once(False,[source])
+        assert calls[3:]==[root,root+"page/3/"] and v.state(source)["complete"]
+    finally:
+        t.bridge.automatic.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_vision_repeat_page(tempdb,vision_clock,monkeypatch):
+    from backend.cron import vision_scan as v
+    source=t.VISION[1]
+    root=next(t.endpoints(source))[1]
+    assert not v.pagination('<a rel="next" href="https://example.org/games/page/2/">Next</a>',root,root,1)[0]
+    calls=[]
+    async def fetch(url):
+        calls.append(url)
+        return vision_card(1,1)+'<a href="?paged=2">2</a>'
+    monkeypatch.setattr(t,"_fetch_page",fetch)
+    token=t.bridge.automatic.set(True)
+    try:
+        await t.update_once(False,[source])
+        assert calls==[root,root+"?paged=2"]
+        assert "重复页" in t.STATUS[source]["warning"]
+        assert not v.state(source).get("complete")
+    finally:
+        t.bridge.automatic.reset(token)

@@ -9,7 +9,6 @@ from backend.core.catalog import (
     metadata,
     vision_package,
     vision_detail_version,
-    vision_home,
     package_from_url,
     HOSTS,
 )
@@ -321,6 +320,11 @@ async def enrich(row, site):
             row["version_name"] = meta.get("softwareVersion", "")
         if not row["updated_at"]:
             dates = [meta.get("dateModified")]
+            if site=="vision" and row.get("_vision_new"):
+                dates.insert(0,meta.get("datePublished"))
+                published = soup.select_one('meta[property="article:published_time"],[itemprop=datePublished]')
+                if published:
+                    dates.insert(0,published.get("content") or published.get("datetime"))
             for el in soup.select(
                 'meta[property="article:modified_time"],[itemprop=dateModified],time,.update-date,.ver-item,[class*=date],.app-meta span'
             ):
@@ -369,19 +373,13 @@ STATUS = {}
 LOCKS = {s: asyncio.Lock() for s in SOURCES}
 
 
-_home_task=None
-
-
-async def vision_front():
-    global _home_task
-    if not _home_task or _home_task.done():
-        _home_task=asyncio.create_task(fetch_listing("https://apkvision.org/"))
-    return await asyncio.shield(_home_task)
-
-
 async def collect(source, stats, full_refresh=False):
     if source not in SOURCES:
         raise ValueError("未知或停用的栏目")
+    if source in VISION:
+        from backend.cron.vision_scan import scan
+        await scan(source,stats,full_refresh)
+        return []  # Vision commits each page before advancing the cursor.
     if source.startswith(("apkpure","apkcombo")) and (bridge.paired.exists() or source in ("apkpure_intl","apkcombo_new")):
         return await storefront.panel(source,stats,full_refresh)
     stats["method"]="内置 Chromium" if source.startswith("apkcombo") else "HTTP"
@@ -403,8 +401,6 @@ async def collect(source, stats, full_refresh=False):
     for site, url in endpoints(source, bool(cache)):
         try:
             raw=await fetch_listing(url)
-            if site=="vision" and "home-games-" in raw:
-                raw=vision_home(raw,source)
             page=parse_rows(raw,site)
             successes += 1
             for item in page:
@@ -426,20 +422,6 @@ async def collect(source, stats, full_refresh=False):
         if bridge.automatic.get(): break
         if site in ("pure", "combo"):
             await asyncio.sleep(1.25)
-    if source in VISION and not any(re.search("403|429|验证|受限|拒绝",e) for e in errors) and (not successes or any(not r["version_name"] for r in rows.values())):
-        try:
-            cards=vision_home(await vision_front(),source)
-            if cards:
-                for item in parse_rows(cards,"vision"):
-                    key=item["detail_url"]
-                    if key in rows:
-                        for attr in ("version_name","icon_url","package_name"):
-                            rows[key][attr]=rows[key].get(attr) or item[attr]
-                    else:
-                        rows[key]=item
-                successes+=1
-        except (OSError,RuntimeError,ValueError) as exc:
-            logger.warning("APKVision 首页未补全 {}",exc)
     if not successes:
         raise RuntimeError(errors[0] if errors else "无可用入口")
     targets = []
@@ -470,22 +452,6 @@ async def collect(source, stats, full_refresh=False):
         missing = sum(not r["version_name"] for r in rows.values())
         if missing and not failed:
             errors.append(f"{missing} 款未取得版本，保留已有记录")
-    if site == "vision":
-        conn = get_connection()
-        try:
-            from backend.core.catalog import vision_key
-            known={}
-            for link,package in conn.execute(
-                "SELECT detail_url,package_name FROM daily_updates WHERE source IN ('apkvision_new','apkvision_updated') AND package_name NOT LIKE '@%' AND package_name!=''"):
-                key=vision_key(link)
-                if key:known.setdefault(key,set()).add(package)
-        finally:
-            conn.close()
-        for row in rows.values():
-            if not row["package_name"]:
-                url = row["detail_url"]
-                matches=known.get(vision_key(url),set())
-                row["package_name"] = next(iter(matches)) if len(matches)==1 else "@"+url
     unique = {r["package_name"]: r for r in rows.values()}
     stats.update(
         count=len(unique),
@@ -801,14 +767,15 @@ async def fetch_source_with_circuit_breaker(source, full_refresh=False):
                 )
                 return
             items = await collect(source, stats, full_refresh)
-            existing = await asyncio.to_thread(_load_existing_packages,source)
-            fresh = sum(r["package_name"] not in existing for r in items)
+            fresh = stats["new"]
             if items:
+                existing = await asyncio.to_thread(_load_existing_packages,source)
+                fresh = sum(r["package_name"] not in existing for r in items)
                 if full_refresh and not stats.get("warning") and not source.startswith(("apkpure","apkcombo")):
                     await save_updates(source, items)
                 else:
                     await save_incremental(source, items)
-            logger.info("{} {} 原始 {} 合并 {} 新增 {}",source,stats.get("method"),stats.get("raw",len(items)),len(items),fresh)
+            logger.info("{} {} 原始 {} 合并 {} 新增 {}",source,stats.get("method"),stats.get("raw",len(items)),stats["count"],fresh)
             if re.search("403|429|验证|受限|拒绝",stats.get("warning") or ""):
                 for peer in SOURCES:
                     if peer.split("_")[0]==source.split("_")[0]:
@@ -855,17 +822,19 @@ async def auto_update():
         return
     token=bridge.automatic.set(True)
     try:
-        start=asyncio.get_running_loop().time()
-        stopped=set()
-        for index,src in enumerate(SOURCES):
-            if index:await asyncio.sleep(max(10,get_settings().page_gap))
-            if not get_settings().auto_collect or asyncio.get_running_loop().time()-start>=300:
-                break
-            family=src.split('_')[0]
-            if family in stopped:continue
-            await fetch_source_with_circuit_breaker(src)
-            if STATUS.get(src,{}).get('state') in ('失败','暂停重试','部分成功'):
-                stopped.add(family)
+        async def others():
+            start=asyncio.get_running_loop().time()
+            stopped=set()
+            for index,src in enumerate(SOURCES[len(VISION):]):
+                await asyncio.sleep(max(10,get_settings().page_gap))
+                if not get_settings().auto_collect or asyncio.get_running_loop().time()-start>=300:
+                    break
+                family=src.split('_')[0]
+                if family in stopped:continue
+                await fetch_source_with_circuit_breaker(src)
+                if STATUS.get(src,{}).get('state') in ('失败','暂停重试','部分成功'):
+                    stopped.add(family)
+        await asyncio.gather(others(),*(fetch_source_with_circuit_breaker(src) for src in VISION))
     finally:bridge.automatic.reset(token)
 
 

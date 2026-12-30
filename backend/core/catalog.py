@@ -171,6 +171,8 @@ def listings(html, site):
                     class_=[
                         "main-news",
                         "mainb-item",
+                        "apk-games-card",
+                        "apk-browse-card",
                         "ranking-apk-item",
                         "l_item",
                         "app-item",
@@ -217,6 +219,9 @@ def listings(html, site):
                 text = label(field)
                 if VISION_DATE.fullmatch(text):
                     listed_date = text
+            stamp = card.select_one("time[datetime],[itemprop=dateModified][content],[data-date]")
+            if stamp:
+                listed_date = stamp.get("datetime") or stamp.get("content") or stamp.get("data-date") or listed_date
             version = next(
                 (
                     v
