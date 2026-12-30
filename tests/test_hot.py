@@ -347,6 +347,10 @@ def test_daily_cached_art_and_pending_labels():
         if path=="/":return route.fulfill(path=dist/"index.html",content_type="text/html")
         if path.startswith("/assets/"):
             return route.fulfill(path=dist/path[1:],content_type="text/javascript" if path.endswith(".js") else "text/css")
+        if path=="/api/icon-cache/batch":
+            import base64
+            svg=b'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"/>'
+            return route.fulfill(json={k:"data:image/svg+xml;base64,"+base64.b64encode(svg).decode() for k in route.request.post_data_json if k.startswith("com.")})
         if path=="/api/icon-cache/status":
             return route.fulfill(json=[dict(id=i+1,source=src,key=str(i),reason="",fillable=False) for i,src in enumerate(daily)])
         if path.startswith("/api/artwork/"):
@@ -360,6 +364,8 @@ def test_daily_cached_art_and_pending_labels():
             for i in range(7):
                 page.locator(".catalog nav button").nth(i+2).click()
                 page.wait_for_function("i=>document.querySelector('.game .name')?.textContent==='Demo'+i && document.querySelector('.game img')?.naturalWidth===48",arg=i,timeout=6000)
+                if i<5:assert page.locator(".game img").first.get_attribute("src").startswith("data:image/")
+                if i>=5:assert page.locator(".game .pkg").first.evaluate("el=>parseFloat(getComputedStyle(el).fontSize)")>=16
                 assert (page.locator(".game .pkg").first.inner_text()=="玩家移植（port）")== (i==6)
 
             page.get_by_text("图标统计与补全",exact=True).first.click()

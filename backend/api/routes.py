@@ -694,7 +694,7 @@ def _daily_snapshot(
         if not settings.icon_cache_mb:return False
         pkg=r["package_name"]
         if pkg.startswith("@") and r["detail_url"]:pkg=artwork.pending_key(r["detail_url"])
-        return bool(pkg and artwork.path(pkg).is_file())
+        return bool(pkg and artwork.cached(artwork.path(pkg)))
 
     # v3.4: 每个源使用独立的展示上限
     _display_limits = {

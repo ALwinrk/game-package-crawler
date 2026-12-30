@@ -19,6 +19,8 @@
     </header>
     <el-dialog v-model="showIcons" title="图标统计与补全" width="min(900px,96vw)" append-to-body>
       <p>加载成功率按当前面板实际加载过的图片统计，未滚动到的游戏不计入。缓存覆盖按本机数据库全部记录统计。</p>
+      <p v-if="metrics.ready">本地图标库 · {{metrics.keys}} 个标识 / {{metrics.blobs}} 张独立图片 · 已迁移 {{metrics.legacy}} 张 · 图片 {{(metrics.size/1048576).toFixed(2)}} MB · 内存 {{(metrics.memory/1048576).toFixed(2)}} MB</p>
+      <p v-if="batchCount">最近一次本地批量读取 {{batchTime}} ms · 本次批量命中 {{batchHits}} / {{batchCount}} · 前端内存复用 {{memoryHits}} 次</p>
       <el-table :data="stats" v-loading="readingIcons" size="small">
         <el-table-column prop="label" label="来源" width="158"/>
         <el-table-column prop="display" label="加载成功率" width="156"/>
@@ -88,12 +90,12 @@
             decoding="async" referrerpolicy="no-referrer" @load="displayed.set(row.id,true)" @error="failedIcon($event);displayed.set(row.id,false)">
           <span v-else :title="row.app_name">{{row.app_name?.slice(0,1)}}</span>
         </div>
-        <div class="identity">
+        <div class="identity" :class="{vision:row.vision}">
           <a v-if="row.detail_url" :href="row.detail_url" target="_blank" rel="noopener noreferrer" class="name">{{row.app_name}}</a>
           <span v-else class="name">{{row.app_name}}</span>
-          <button v-if="row.package_name" class="pkg" title="点击复制包名" @click="copyPackage(row.package_name)" @contextmenu.prevent="onContextMenu($event,row.package_name)">{{row.package_name}}</button>
+          <button v-if="row.package_name" class="pkg" :title="row.package_name+' · 点击复制包名'" @click="copyPackage(row.package_name)" @contextmenu.prevent="onContextMenu($event,row.package_name)">{{row.package_name}}</button>
           <span v-else-if="row.port" class="pkg port" title="APKVision 详情未提供包名，按规则标记">玩家移植（port）</span>
-          <span v-else class="pkg">包名待确认</span>
+          <span v-else class="pkg pending-pkg">包名待确认</span>
           <small v-if="row.sources" class="source">{{row.sources}}</small>
         </div>
         <div class="version"><small>版本{{(row.versions||0)>1?' · 共 '+row.versions+' 版':''}}</small>{{row.version_name||'待补全'}}</div>
@@ -238,6 +240,7 @@ function normalize(row:GameItem,source:string){
 }
 type Entry=ReturnType<typeof normalize>
 type Detail={id:number,source:string,key:string,reason:string,fillable:boolean}
+const metrics=ref<any>({}),batchCount=ref(0),batchHits=ref(0),batchTime=ref(0),memoryHits=ref(0)
 const details=shallowRef<Detail[]>([]),showIcons=ref(false),readingIcons=ref(false)
 const fillingIcons=ref(false),fillNote=ref(''),stopIcons=ref(false)
 const displayed=reactive(new Map<number|undefined,boolean>())
@@ -261,6 +264,7 @@ async function readIcons(){
     const r=await fetch(store.apiBase+'/api/icon-cache/status',{headers:{'X-Hot':'1'},cache:'no-store'})
     if(!r.ok)throw Error()
     details.value=await r.json()
+    void fetch(store.apiBase+'/api/icon-cache/metrics',{headers:{'X-Hot':'1'},cache:'no-store'}).then(r=>r.json()).then(m=>metrics.value=m).catch(()=>{})
   }catch{details.value=[];ElMessage.error('图标统计读取失败')}
   finally{readingIcons.value=false}
 }
@@ -303,13 +307,60 @@ function drain(){
     img.src=img.dataset.art!
   }
 }
+const cacheQueue=new Set<HTMLImageElement>()
+const recentArt=new Map<string,string>()
+let fetching=false
+async function flushLocal(){
+  if(fetching)return
+  fetching=true
+  try{
+    while(cacheQueue.size && !disposed){
+      const group=Array.from(cacheQueue).slice(0,32)
+      const keys=new Map<HTMLImageElement,string>()
+      for(const img of group){
+        cacheQueue.delete(img)
+        if(!img.isConnected)continue
+        const key=decodeURIComponent(new URL(img.dataset.art!).pathname.slice('/api/artwork/'.length))
+        const hit=recentArt.get(key)
+        if(hit){memoryHits.value++;img.src=hit}
+        else keys.set(img,key)
+      }
+      if(!keys.size)continue
+      const started=performance.now()
+      let data:Record<string,string>={}
+      try{
+        const r=await fetch(store.apiBase+'/api/icon-cache/batch',{method:'POST',
+          headers:{'X-Hot':'1','Content-Type':'application/json'},
+          body:JSON.stringify(Array.from(new Set(keys.values()))),signal:AbortSignal.timeout(3000)})
+        if(r.ok)data=await r.json()
+      }catch{}
+      batchTime.value=Math.round(performance.now()-started)
+      batchCount.value+=new Set(keys.values()).size
+      batchHits.value+=Object.keys(data||{}).length
+      for(const [img,key] of keys){
+        if(!img.isConnected)continue
+        const url=data?.[key]
+        if(typeof url==='string' && url.startsWith('data:image/')){
+          if(url.length<64000)recentArt.set(key,url)
+          while(recentArt.size>192)recentArt.delete(recentArt.keys().next().value!)
+          img.src=url
+        }else if(img.dataset.local==='yes')img.src=img.dataset.art!
+        else waiting.add(img)
+      }
+      drain()
+    }
+  }finally{fetching=false}
+}
 const near=new IntersectionObserver(entries=>{
   for(const entry of entries){
     const img=entry.target as HTMLImageElement
     if(!img.isConnected||img.hasAttribute('src'))continue
-    if(entry.isIntersecting)waiting.add(img)
-    else waiting.delete(img)
+    if(entry.isIntersecting){
+      if(img.dataset.art?.startsWith(location.origin+'/api/artwork/'))cacheQueue.add(img)
+      else waiting.add(img)
+    }else{waiting.delete(img);cacheQueue.delete(img)}
   }
+  void flushLocal()
   drain()
 },{rootMargin:'100px'})
 function releaseImage(e:Event){
@@ -322,17 +373,14 @@ const vArt={
   mounted(img:HTMLImageElement,{value}:{value:{url:string,local?:boolean}}){
     img.addEventListener('load',releaseImage)
     img.addEventListener('error',releaseImage)
-    if(value.local){
-      img.loading='lazy'
-      img.fetchPriority='high'
-      img.src=value.url
-    }else{
-      img.dataset.art=value.url
-      near.observe(img)
-    }
+    img.dataset.art=value.url
+    img.dataset.local=value.local?'yes':'no'
+    if(value.local)img.fetchPriority='high'
+    near.observe(img)
   },
   beforeUnmount(img:HTMLImageElement){
     near.unobserve(img)
+    cacheQueue.delete(img)
     waiting.delete(img)
     activeImages.delete(img)
     img.removeEventListener('load',releaseImage)
@@ -340,7 +388,7 @@ const vArt={
     queueMicrotask(drain)
   }
 }
-onUnmounted(()=>{near.disconnect();waiting.clear();activeImages.clear()})
+onUnmounted(()=>{near.disconnect();cacheQueue.clear();recentArt.clear();waiting.clear();activeImages.clear()})
 const failedIcons=reactive(new Set<string>())
 const icons=computed(()=>{
   const lookup=new Map<string,Set<string>>()
@@ -355,13 +403,14 @@ const icons=computed(()=>{
   return lookup
 })
 function failedIcon(e:Event){
-  const url=(e.target as HTMLImageElement).src
+  const img=e.target as HTMLImageElement
+  const url=img.dataset.art||img.src
   failedIcons.add(url)
   navigator.serviceWorker?.controller?.postMessage({evict:url})
 }
 function iconFor(row:Entry){
   const pkg=row.package_name?.trim()
-  if(row.vision && !pkg && row.id && /^https:\/\/([\w-]+\.)*apkvision\.org\//i.test(row.icon_url)){
+  if(row.vision && !pkg && row.id){
     const pending=new URL('/api/artwork/pending/'+row.id,location.origin).href
     return failedIcons.has(pending)?'':pending
   }
@@ -478,9 +527,11 @@ async function fetchUpdates(force: boolean = false): Promise<boolean> {
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
     const json = await resp.json()
     if(force || failedIcons.size>2000) failedIcons.clear()
+    if(force)recentArt.clear()
     if(failedIcons.size){
       for(const source of allSources){
         for(const row of json[source.value]||[]){
+          if(row.local_icon && !row.package_name && row.id)failedIcons.delete(new URL("/api/artwork/pending/"+row.id,location.origin).href)
           if(row.local_icon && row.package_name)
             failedIcons.delete(new URL('/api/artwork/'+encodeURIComponent(row.package_name.trim()),location.origin).href)
         }
@@ -703,7 +754,13 @@ nav button[aria-pressed=true]{background:var(--el-color-primary-light-9);color:v
 .games.single{grid-template-columns:1fr}
 .game{display:grid;grid-template-columns:48px minmax(0,1fr) minmax(90px,16%) 106px;align-items:center;gap:14px;padding:15px 10px;border-top:1px solid var(--line)}
 .game:hover{background:var(--el-fill-color-lighter)}
-.identity .pkg.port{color:var(--el-color-warning-dark-2);font-weight:600}
+.identity.vision .pkg{font-size:16px;font-weight:700;line-height:1.35;color:var(--color-primary);padding:2px 7px;border-radius:4px;background:var(--el-color-primary-light-9);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.identity.vision button.pkg:hover{text-decoration:underline}
+.identity.vision .pkg.port{background:var(--el-color-warning-light-9);color:var(--el-color-warning-dark-2)}
+.identity.vision .pending-pkg{background:var(--el-fill-color);color:var(--text-secondary)}
+.identity.vision .name,.identity.vision .source{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.game:has(.identity.vision){padding-block:6px}
+:global(html.dark .identity.vision .pkg.port){color:#fdba74}
 .icon img{width:100%;height:100%;object-fit:contain}
 .icon{width:48px;height:48px;display:grid;place-items:center;overflow:hidden;background:var(--el-color-primary-light-9);color:var(--accent);font-weight:bold;border-radius:10px}
 .identity,.version,.dates{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere;line-height:1.45}

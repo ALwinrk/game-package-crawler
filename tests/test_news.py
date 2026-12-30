@@ -433,3 +433,37 @@ async def test_rss_after_restriction(db,monkeypatch):
     report=await feed.scan([feed.GNN,feed.GM])
     assert set(calls)==set(feed.RSS.values()) and len(calls)==2
     assert all(report[s][:2]==("RSS",1) for s in feed.RSS)
+
+
+def test_icon_db_460(db,monkeypatch):
+    from backend import artwork as a
+    import io,sqlite3,base64
+    from PIL import Image
+    from types import SimpleNamespace
+    monkeypatch.setattr(a,"_store_db",None)
+    monkeypatch.setattr(a.get_settings(),"icon_cache_mb",5)
+    local=sqlite3.connect(":memory:")
+    monkeypatch.setattr(a,"get_connection",lambda:local)
+    first=a.path("org.A")
+    first.parent.mkdir(exist_ok=True)
+    Image.new("RGB",(96,96),"green").save(first)
+    second=a.path("org.B")
+    second.write_bytes(first.read_bytes())
+    a.path("org.invalid").write_bytes(b"damaged")
+    a.remember(a.path("org.fail"),"HTTP 403")
+    req=SimpleNamespace(headers={"host":"127.0.0.1:8000","x-hot":"1"})
+    a.migrate()
+    try:
+        a.migrate()
+        assert a.metrics(req)["blobs"]==1 and a.metrics(req)["keys"]==2
+        first.unlink()
+        assert a.failure(a.path("org.fail"))=="HTTP 403"
+        assert not a.cached(a.path("org.invalid"))
+        data=a.batch_images(req,["org.a","org.B","org.none"])
+        assert len(data)==2 and data["org.a"]==data["org.B"]
+        assert Image.open(io.BytesIO(base64.b64decode(data["org.a"].split(",")[1]))).size==(96,96)
+        assert a.local_bytes(first)
+        assert a.current().db.execute("pragma integrity_check").fetchone()[0]=="ok"
+    finally:
+        a.current().close()
+        local.close()

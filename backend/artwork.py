@@ -1,5 +1,10 @@
 """Local package artwork. Image requests never initiate store lookups."""
 import asyncio
+import sqlite3
+import base64
+from backend.icon_store import IconStore, compact
+import logging
+logger=logging.getLogger(__name__)
 from functools import lru_cache
 import hashlib
 import io
@@ -25,6 +30,69 @@ domains = {"apkvision.org","apkcombo.com","apkpure.com","apkpure.net","winudf.co
 
 def path(pkg):
     return hot.DB.parent / "icons" / (hashlib.sha256(pkg.strip().lower().encode()).hexdigest()+".png")
+
+
+_store_db=None
+
+
+def current():
+    db=_store_db
+    return db if db and db.file.parent==hot.DB.parent else None
+
+
+def migrate():
+    global _store_db
+    limit=get_settings().icon_cache_mb*1048576
+    if not limit:return
+    try:
+        folder=hot.DB.parent/"icons"
+        db=current()
+        if not db:
+            db=IconStore(hot.DB.parent/"icons.db")
+            _store_db=db
+        known=db.migrated()
+        batch=[]
+        for p in folder.glob("*.png"):
+            if not re.fullmatch("[0-9a-f]{64}",p.stem):continue
+            try:
+                st=p.stat()
+                if known.get(p.stem)==st.st_mtime_ns or p.stem in db.keys:continue
+                if not valid_png(p,st.st_mtime_ns,st.st_size):continue
+                batch.append((p.stem,compact(p.read_bytes()),st.st_mtime_ns))
+            except (OSError,ValueError,Image.DecompressionBombError):continue
+            if len(batch)>=32:
+                db.save(batch,limit)
+                batch=[]
+        db.save(batch,limit)
+        for p in folder.glob("*.err"):
+            try:
+                until=p.stat().st_mtime+21600
+                if until>time.time() and p.stem not in db.keys and not db.error(p.stem):
+                    db.error(p.stem,p.read_text(encoding="utf8")[:120],until)
+            except (OSError,UnicodeError):continue
+        # A pending Vision entry may since have gained a real package.
+        conn=get_connection()
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='daily_updates'").fetchone():
+            for pkg,detail in conn.execute("""SELECT DISTINCT package_name,detail_url FROM daily_updates
+                WHERE source IN ('apkvision_new','apkvision_updated') AND package_name NOT LIKE '@%'"""):
+                if detail and pkg and hot.PKG.fullmatch(pkg):
+                    reuse_pending(pkg,detail)
+    except (OSError,sqlite3.Error) as exc:
+        logger.warning("图标迁移未完成，保留旧文件 %s",type(exc).__name__)
+
+
+def reuse_pending(pkg,detail):
+    db=current()
+    if not db or not get_settings().icon_cache_mb:return
+    key=path(pkg).stem
+    prev=path(pending_key(detail)).stem
+    if key not in db.keys and prev in db.keys:
+        data=db.batch([prev]).get(prev)
+        if data:db.save([(key,data,0)],get_settings().icon_cache_mb*1048576)
+
+
+def mime(data):
+    return "image/webp" if data.startswith(b"RIFF") else "image/png"
 
 
 def allowed(url):
@@ -57,6 +125,12 @@ def sources(pkg):
 
 
 def failure(p):
+    db=current()
+    if db:
+        try:
+            reason=db.error(p.stem)
+            if reason:return reason
+        except sqlite3.Error:pass
     marker=p.with_suffix(".err")
     try:
         if marker.stat().st_mtime>time.time()-21600:
@@ -67,6 +141,12 @@ def failure(p):
 
 
 def remember(p,reason):
+    db=current()
+    if db:
+        try:
+            db.error(p.stem,reason,time.time()+21600)
+            return
+        except sqlite3.Error:pass
     p.parent.mkdir(exist_ok=True,parents=True)
     p.with_suffix(".err").write_text(reason,encoding="utf8")
 
@@ -86,6 +166,13 @@ _usage={}
 
 
 def store(p,data):
+    db=current()
+    if db and get_settings().icon_cache_mb:
+        try:
+            db.save([(p.stem,compact(data),0)],get_settings().icon_cache_mb*1048576)
+            p.with_suffix(".err").unlink(missing_ok=True)
+            return
+        except (OSError,ValueError,sqlite3.Error):pass
     with _disk_lock:
         _store(p,data)
 
@@ -158,6 +245,8 @@ def valid_png(p,stamp,size):
 
 
 def cached(p):
+    db=current()
+    if db and p.stem in db.keys:return True
     try:
         st=p.stat()
         return valid_png(p,st.st_mtime_ns,st.st_size)
@@ -182,6 +271,12 @@ def small_png(p,stamp,size):
 
 
 def local_bytes(p):
+    db=current()
+    if db:
+        try:
+            data=db.batch([p.stem]).get(p.stem)
+            if data:return data
+        except sqlite3.Error:pass
     try:
         st=p.stat()
         key=(p,st.st_mtime_ns,st.st_size)
@@ -202,7 +297,7 @@ async def load(pkg,manual=False,known=None):
         data=await asyncio.to_thread(local_bytes,p)
         if data:return data
     async with lock:
-        if enabled and p.is_file():
+        if enabled and cached(p):
             data=await asyncio.to_thread(local_bytes,p)
             if data:return data
         if not manual and failure(p):return
@@ -236,7 +331,7 @@ async def image(pkg:str,request:Request):
         raise HTTPException(403)
     data=await load(pkg)
     if not data:raise HTTPException(404)
-    return Response(data,media_type="image/png",headers={"Cache-Control":"private, max-age=3600","X-Content-Type-Options":"nosniff"})
+    return Response(data,media_type=mime(data),headers={"Cache-Control":"private, max-age=3600","X-Content-Type-Options":"nosniff"})
 
 def pending_source(item_id):
     return get_connection().execute(
@@ -251,13 +346,13 @@ async def pending_image(item_id:int,request:Request):
             or request.headers.get("sec-fetch-site") not in ("same-origin","none")):
         raise HTTPException(403)
     row=await asyncio.to_thread(pending_source,item_id)
-    if not row or not row[0] or not row[1] or not allowed(row[1]):
+    if not row or not row[0]:
         raise HTTPException(404)
     # Use the full, case-sensitive detail URL, never the title or a fake package.
     key=pending_key(row[0])
-    data=await load(key,known=[row[1]])
+    data=await load(key,known=[row[1]] if row[1] and allowed(row[1]) else [])
     if not data:raise HTTPException(404)
-    return Response(data,media_type="image/png",headers={"Cache-Control":"private, no-cache","X-Content-Type-Options":"nosniff"})
+    return Response(data,media_type=mime(data),headers={"Cache-Control":"private, no-cache","X-Content-Type-Options":"nosniff"})
 
 
 def pending_key(detail):
@@ -352,3 +447,31 @@ def save_list_images(rows):
             store(p,decode(raw))
         except (OSError,ValueError,Image.DecompressionBombError):
             continue
+
+
+@router.post("/api/icon-cache/batch")
+def batch_images(request:Request,keys:list[str]):
+    guard(request)
+    if len(keys)>48:raise HTTPException(400)
+    db=current()
+    if not db or not get_settings().icon_cache_mb:return {}
+    mapped={}
+    for key in keys:
+        if len(key)>200:continue
+        if hot.PKG.fullmatch(key):mapped[key]=path(key).stem
+        elif re.fullmatch(r"pending/[0-9]{1,15}",key):
+            row=pending_source(int(key.split('/')[1]))
+            if row and row[0]:mapped[key]=path(pending_key(row[0])).stem
+    blobs=db.batch(mapped.values())
+    return {key:"data:"+mime(blobs[k])+";base64,"+base64.b64encode(blobs[k]).decode()
+            for key,k in mapped.items() if k in blobs}
+
+
+@router.get("/api/icon-cache/metrics")
+def metrics(request:Request):
+    guard(request)
+    db=current()
+    if not db:return {"ready":False}
+    with db.lock:
+        return dict(ready=True,keys=len(db.keys),blobs=db.db.execute("SELECT count(*) FROM images").fetchone()[0],
+                    size=db.size,memory=db.bytes,legacy=db.db.execute("SELECT count(*) FROM legacy").fetchone()[0])
