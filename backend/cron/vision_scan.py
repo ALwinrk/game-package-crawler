@@ -136,7 +136,10 @@ async def scan(source, stats, full=False):
     saved = await asyncio.to_thread(state,source)
     baseline = saved.get("complete","") >= cutoff and not full
     mode = "增量" if baseline else "三天补采"
-    old = {tuple(f) for f in saved.get("markers",[])} if baseline else set()
+    # A short incremental pass must not discard the unvisited tail of the
+    # previous scan. Expire entries by observation day, not by release date.
+    history = {k:v for k,v in saved.get("history",{}).items() if v[0]>=cutoff} if baseline else {}
+    old = {tuple(v[1]) for v in history.values()}
     cached, packages = await asyncio.to_thread(cached_rows,source)
     existing = await asyncio.to_thread(t._load_existing_packages,source)
     deadline = time.monotonic()+600
@@ -224,8 +227,12 @@ async def scan(source, stats, full=False):
                 if not (past or overlap) and problem:
                     raise Pause(problem)
                 if unknown:
+                    saved.pop("cursor",None)
+                    await asyncio.to_thread(state,source,saved)
                     raise Pause(f"{unknown} 款日期待确认，三天覆盖未核实")
-                await asyncio.to_thread(state,source,dict(complete=today.isoformat(),markers=markers))
+                for f in markers:
+                    history[f[0]] = [today.isoformat(),f]
+                await asyncio.to_thread(state,source,dict(complete=today.isoformat(),history=history))
                 stats["method"] += " · "+("已越过日期边界" if past else "已衔接上轮" if overlap else "已到末页")
                 return
             if undated_pages>=2:
@@ -239,10 +246,15 @@ async def scan(source, stats, full=False):
                 check,_ = pagination('<a rel="next" href="'+escape(resume)+'">Next</a>',root,root,cursor["number"]-1)
                 if check==resume:
                     next_url,number = resume,cursor["number"]-1
-                    unknown = max(unknown,cursor.get("unknown",0))
+                    markers.extend(cursor.get("tail",[]))
             number += 1
             url = next_url
-            saved["cursor"] = dict(head=head,day=today.isoformat(),url=url,number=number,unknown=unknown)
+            # Never skip an unresolved date on a future pass.
+            if unknown:
+                saved.pop("cursor",None)
+            else:
+                saved["cursor"] = dict(head=head,day=today.isoformat(),url=url,
+                                       number=number,tail=markers[len(head):])
             await asyncio.to_thread(state,source,saved)
     except Pause as exc:
         stats["warning"] = str(exc)
