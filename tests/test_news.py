@@ -357,3 +357,43 @@ def test_four_html_448():
     assert news.classify("Bringer ‘Mobile Tech Alpha’ for Android set for January 2027")==("Bringer","测试")
     with pytest.raises(ValueError):
         feed.offline("<!-- saved from url=(0030)https://invalid.example/news -->")
+
+
+@pytest.mark.asyncio
+async def test_shared_artwork_451(db,monkeypatch):
+    import sqlite3
+    from types import SimpleNamespace
+    from backend import artwork as a
+    from PIL import Image
+    import io
+    local=sqlite3.connect(":memory:",check_same_thread=False)
+    local.execute("CREATE TABLE daily_updates(id,source,package_name,detail_url,icon_url,fetched_at)")
+    local.executemany("INSERT INTO daily_updates VALUES(?,?,?,?,?,1)",[
+        (1,"apkcombo","org.Game","","https://apkcombo.com/1.png"),
+        (2,"apkpure","org.game","","https://image-eo.winudf.com/2.png"),
+        (3,"apkvision_new","@url","url","https://apkvision.org/3.png")])
+    monkeypatch.setattr(a,"get_connection",lambda:local)
+    monkeypatch.setattr(a.get_settings(),"icon_cache_mb",5)
+    monkeypatch.setattr(a,"blocked",{})
+    raw=io.BytesIO()
+    Image.new("RGB",(48,48)).save(raw,"PNG")
+    calls=[]
+    async def download(url):
+        calls.append(url)
+        return raw.getvalue()
+    monkeypatch.setattr(a,"fetch_image",download)
+    req=SimpleNamespace(headers={"host":"127.0.0.1:8000","x-hot":"1"})
+    assert len({r["key"] for r in a.inspect_catalog()})==2
+    assert (await a.fill_item(1,req))["ok"]
+    assert (await a.fill_item(2,req))["ok"]
+    assert calls==["https://image-eo.winudf.com/2.png"]
+    assert sum(not r["reason"] for r in a.inspect_catalog())==2
+    p=a.path("org.game")
+    p.write_bytes(b"corrupt")
+    assert not a.cached(p)
+    a.remember(p,"HTTP 429")
+    assert not (await a.fill_item(1,req))["ok"]
+    assert len(calls)==1
+    assert (await a.fill_item(3,req))["ok"]
+    assert a.cached(a.path(a.pending_key("url")))
+    assert a.describe(asyncio.TimeoutError())=="图片请求超时"

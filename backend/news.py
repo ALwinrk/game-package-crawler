@@ -227,7 +227,7 @@ def grouped(c):
     for item in games.values():
         pkg=item["pkg"]
         item["icon"]=icons.get(pkg.lower(),"")
-        item["cached"]=bool(pkg and hot_api.get_settings().icon_cache_mb and hot_api.artwork.path(pkg).is_file())
+        item["cached"]=bool(pkg and hot_api.get_settings().icon_cache_mb and hot_api.artwork.cached(hot_api.artwork.path(pkg)))
         item["lookup"]="https://play.google.com/store/apps/details?id="+pkg if hot.PKG.fullmatch(pkg) and "Android" in item["platforms"] and not item["play"] else ""
         platforms=item.pop("platforms")
         item["platform"]="、".join(label for p,label in (("Android","安卓"),("PC","PC")) if p in platforms)

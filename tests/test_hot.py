@@ -347,6 +347,8 @@ def test_daily_cached_art_and_pending_labels():
         if path=="/":return route.fulfill(path=dist/"index.html",content_type="text/html")
         if path.startswith("/assets/"):
             return route.fulfill(path=dist/path[1:],content_type="text/javascript" if path.endswith(".js") else "text/css")
+        if path=="/api/icon-cache/status":
+            return route.fulfill(json=[dict(id=i+1,source=src,key=str(i),reason="",fillable=False) for i,src in enumerate(daily)])
         if path.startswith("/api/artwork/"):
             return route.fulfill(content_type="image/svg+xml",body='<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="green"/></svg>')
         return route.fulfill(json={"/api/ready":{"status":"ready"},"/api/daily-updates":daily}.get(path,{}))
@@ -359,3 +361,6 @@ def test_daily_cached_art_and_pending_labels():
                 page.locator(".catalog nav button").nth(i+2).click()
                 page.wait_for_function("i=>document.querySelector('.game .name')?.textContent==='Demo'+i && document.querySelector('.game img')?.naturalWidth===48",arg=i,timeout=6000)
                 assert (page.locator(".game .pkg").first.inner_text()=="玩家移植（port）")== (i>=5)
+
+            page.get_by_text("图标统计与补全",exact=True).first.click()
+            page.wait_for_function("Array.from(document.querySelectorAll('.el-dialog')).some(d=>d.innerText.includes('100.0% (1/1)'))",timeout=6000)

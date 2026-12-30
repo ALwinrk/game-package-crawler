@@ -106,7 +106,7 @@ def listing(q: str = "", mode: str = "", page: int = 1):
             peers=members(c,r)
             ids=[x["id"] for x in peers]
             v["icon"]=next((x["icon"] for x in peers if x["icon"]),None) or icons.get(r["pkg"].strip().lower(),"")
-            v["cached"]=bool(r["pkg"] and get_settings().icon_cache_mb and artwork.path(r["pkg"]).is_file())
+            v["cached"]=bool(r["pkg"] and get_settings().icon_cache_mb and artwork.cached(artwork.path(r["pkg"])))
             v["icon_error"]=artwork.failure(artwork.path(r["pkg"])) if r["pkg"] and not v["cached"] else ""
             marks=','.join('?' for _ in ids)
             v["versions"]=[dict(x) for x in c.execute(f"SELECT * FROM versions WHERE id IN ({marks})",ids)]
@@ -554,7 +554,7 @@ def fill_targets(ids):
             if not row:continue
             pkg=(row["pkg"] or "").strip()
             p=artwork.path(pkg)
-            if not hot.PKG.fullmatch(pkg) or p.is_file() or p.with_suffix(".attempt").exists() and time.time()-p.with_suffix(".attempt").stat().st_mtime<21600:continue
+            if not hot.PKG.fullmatch(pkg) or artwork.cached(p) or p.with_suffix(".attempt").exists() and time.time()-p.with_suffix(".attempt").stat().st_mtime<21600:continue
             result.setdefault(pkg.lower(),dict(row))
             if len(result)==5:break
         return list(result.values())

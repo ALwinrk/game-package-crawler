@@ -6,7 +6,7 @@
     <div v-if="!backendReady" class="loading-screen">
       <div class="loading-content">
         <span class="loading-logo">◫</span>
-        <h2>游戏包名爬虫系统 v4.5.0</h2>
+        <h2>游戏包名爬虫系统 v4.5.1</h2>
         <p class="loading-text">正在连接本地服务…</p>
         <el-progress :percentage="loadingDots" :indeterminate="true" :stroke-width="4" color="var(--color-primary)" class="loading-bar" />
         <p class="loading-sub">首次启动需初始化浏览器引擎 (约 3-5 秒)</p>
@@ -18,7 +18,7 @@
       <el-header class="app-header glass-header">
         <div class="header-left">
           <span class="header-logo"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="6" fill="#127667"/><path d="M6 10l8-4 8 4-8 4zM6 14l8 4 8-4M6 18l8 4 8-4" stroke="white" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg></span>
-          <h1 class="header-title">游戏包名排查 <span class="version-tag">v4.5.0</span></h1>
+          <h1 class="header-title">游戏包名排查 <span class="version-tag">v4.5.1</span></h1>
         </div>
         <div class="header-right">
           <el-tooltip :content="store.darkMode ? '切换浅色模式' : '切换深色模式'" placement="bottom">

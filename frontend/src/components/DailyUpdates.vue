@@ -11,11 +11,28 @@
             <el-checkbox v-for="s in allSources" :key="s.value" :value="s.value">{{s.label}}</el-checkbox>
           </el-checkbox-group>
         </el-popover>
+        <el-button @click="openIcons">图标统计与补全</el-button>
         <el-button @click="refreshPanel" :loading="loadingPanel">刷新面板</el-button>
         <el-button type="primary" :icon="Refresh" @click="refreshIncremental" :loading="loadingIncr" :disabled="!selectedSources.length">手动排查（增量）</el-button>
         <el-button @click="refreshFull" :loading="loadingFull" :disabled="!selectedSources.length">全量刷新</el-button>
       </div>
     </header>
+    <el-dialog v-model="showIcons" title="图标统计与补全" width="min(900px,96vw)" append-to-body>
+      <p>加载成功率按当前面板实际加载过的图片统计，未滚动到的游戏不计入。缓存覆盖按本机数据库全部记录统计。</p>
+      <el-table :data="stats" v-loading="readingIcons" size="small">
+        <el-table-column prop="label" label="来源" width="158"/>
+        <el-table-column prop="display" label="加载成功率" width="156"/>
+        <el-table-column prop="coverage" label="本地缓存" width="150"/>
+        <el-table-column prop="reasons" label="未缓存原因"/>
+      </el-table>
+      <p>仅尝试已保存的图片地址，按包名去重，跳过冷却项。关闭窗口可继续执行。</p>
+      <p aria-live="polite">{{fillNote}}</p>
+      <template #footer>
+        <el-button @click="readIcons" :disabled="fillingIcons||readingIcons">重新统计</el-button>
+        <el-button v-if="fillingIcons" @click="stopIcons=true">停止补全</el-button>
+        <el-button v-else type="primary" @click="fillMissing" :disabled="readingIcons||!targets.length">一键补全（{{targets.length}}）</el-button>
+      </template>
+    </el-dialog>
     <FixedSchedule group="lists" />
     <div class="connection">
       <span :class="chrome.connected?'ok':'problem'">● {{chrome.connected?'Chrome 已连接':chrome.paired?'等待重连':'扩展未配对'}}</span>
@@ -66,9 +83,9 @@
     <div ref="viewport" class="viewport" :class="{virtual}" @scroll.passive="trackScroll">
     <div class="games" :class="{single}" :style="spacer" :aria-busy="loading">
       <article v-for="row in rendered" :key="row.package_name||row.detail_url" class="game" :title="[row.app_name,row.package_name,row.version_name,row.sources].filter(Boolean).join(' · ')">
-        <div class="icon">
+        <div class="icon" :title="iconReasons.get(row.id)||undefined">
           <img v-if="iconFor(row)" :key="iconFor(row)" :src="iconFor(row)" :alt="row.app_name" loading="lazy"
-            decoding="async" referrerpolicy="no-referrer" @error="failedIcon($event)">
+            decoding="async" referrerpolicy="no-referrer" @load="displayed.set(row.id,true)" @error="failedIcon($event);displayed.set(row.id,false)">
           <span v-else :title="row.app_name">{{row.app_name?.slice(0,1)}}</span>
         </div>
         <div class="identity">
@@ -218,6 +235,60 @@ function normalize(row:GameItem,source:string){
   return {...row,port:!row.package_name && source.startsWith("apkvision_"),date:siteDate(row.updated_at),seen,stamp}
 }
 type Entry=ReturnType<typeof normalize>
+type Detail={id:number,source:string,key:string,reason:string,fillable:boolean}
+const details=shallowRef<Detail[]>([]),showIcons=ref(false),readingIcons=ref(false)
+const fillingIcons=ref(false),fillNote=ref(''),stopIcons=ref(false)
+const displayed=reactive(new Map<number|undefined,boolean>())
+const iconReasons=computed(()=>new Map(details.value.map(r=>[r.id,r.reason])))
+const targets=computed(()=>Array.from(new Map(details.value.filter(r=>r.fillable).map(r=>[r.key,r])).values()))
+function rate(n:number,total:number){
+  return total?((100*n/total).toFixed(1)+'% ('+n+'/'+total+')'):'未加载'
+}
+const stats=computed(()=>allSources.map(src=>{
+  const records=details.value.filter(r=>r.source===src.value)
+  const tested=records.filter(r=>displayed.has(r.id))
+  const reasons=new Map<string,number>()
+  for(const r of records)if(r.reason)reasons.set(r.reason,(reasons.get(r.reason)||0)+1)
+  return {label:src.label,display:rate(tested.filter(r=>displayed.get(r.id)).length,tested.length),
+    coverage:rate(records.filter(r=>!r.reason).length,records.length),
+    reasons:Array.from(reasons,([k,n])=>k+' '+n).join('，')||'—'}
+}))
+async function readIcons(){
+  readingIcons.value=true
+  try{
+    const r=await fetch(store.apiBase+'/api/icon-cache/status',{headers:{'X-Hot':'1'},cache:'no-store'})
+    if(!r.ok)throw Error()
+    details.value=await r.json()
+  }catch{details.value=[];ElMessage.error('图标统计读取失败')}
+  finally{readingIcons.value=false}
+}
+function openIcons(){showIcons.value=true;if(!fillingIcons.value)void readIcons()}
+async function fillMissing(){
+  if(fillingIcons.value)return
+  fillingIcons.value=true
+  stopIcons.value=false
+  const list=targets.value
+  let done=0,saved=0
+  try{
+    for(const item of list){
+      if(stopIcons.value||disposed)break
+      fillNote.value='已处理 '+done+' / '+list.length+'，成功 '+saved
+      const r=await fetch(store.apiBase+'/api/icon-cache/fill/'+item.id,{method:'POST',headers:{'X-Hot':'1'}})
+      if(!r.ok)throw Error()
+      if((await r.json()).ok){
+        saved++
+        for(const url of failedIcons){
+          const path=new URL(url).pathname.toLowerCase()
+          if(path==='/api/artwork/'+item.key||path==='/api/artwork/pending/'+item.id)failedIcons.delete(url)
+        }
+      }
+      done++
+      if(done<list.length)await new Promise(resolve=>setTimeout(resolve,1500))
+    }
+    fillNote.value=(stopIcons.value?'已停止':'已完成')+' · 处理 '+done+'，缓存成功 '+saved
+  }catch{fillNote.value='已中止，请检查服务连接、缓存设置或其他补全任务'}
+  finally{await readIcons();fillingIcons.value=false}
+}
 const failedIcons=reactive(new Set<string>())
 const icons=computed(()=>{
   const lookup=new Map<string,Set<string>>()

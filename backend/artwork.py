@@ -1,5 +1,6 @@
 """Local package artwork. Image requests never initiate store lookups."""
 import asyncio
+from functools import lru_cache
 import hashlib
 import io
 import re
@@ -49,7 +50,10 @@ def sources(pkg):
         if url.startswith("http://"):url="https://"+url[7:]
         if allowed(url) and not re.search(r"placeholder|transparent|blank\.|loading\.|spacer\.",urlsplit(url).path,re.I):
             clean.append(url)
-    return sorted(dict.fromkeys(clean),key=lambda u:"apkcombo.com" in u)
+    return sorted(dict.fromkeys(clean),key=lambda u:(
+        blocked.get(urlsplit(u).hostname,0)>time.time(),
+        urlsplit(u).hostname not in ("image-eo.winudf.com","play-lh.googleusercontent.com"),
+        "apkcombo.com" in u))
 
 
 def failure(p):
@@ -126,20 +130,57 @@ async def fetch_image(url, redirects=1):
                 if target!=url and allowed(target):
                     r.release()
                     return await fetch_image(target,redirects-1)
+            if r.status==200 and r.content_type=="text/html":
+                blocked[host]=time.time()+21600
+                raise ValueError("返回网页或验证页")
             if r.status!=200:
                 raise ValueError(f"HTTP {r.status}")
             data=bytearray()
             async for part in r.content.iter_chunked(65536):
                 data.extend(part)
                 if len(data)>2097152:raise ValueError("图片过大")
-    return await asyncio.to_thread(decode,data)
+    try:
+        return await asyncio.to_thread(decode,data)
+    except (OSError,ValueError,Image.DecompressionBombError):
+        raise ValueError("图片无效或尺寸异常") from None
+
+
+@lru_cache(maxsize=8192)
+def valid_png(p,stamp,size):
+    if not 0<size<=2097152:return False
+    try:
+        with Image.open(p,formats=["PNG"]) as im:
+            if not (16<=min(im.size) and max(im.size)<=4096):return False
+            im.load()
+        return True
+    except (OSError,ValueError,Image.DecompressionBombError):
+        return False
+
+
+def cached(p):
+    try:
+        st=p.stat()
+        return valid_png(p,st.st_mtime_ns,st.st_size)
+    except OSError:
+        return False
+
+
+def describe(exc):
+    if isinstance(exc,asyncio.TimeoutError):return "图片请求超时"
+    if isinstance(exc,aiohttp.ClientError):return "图片服务器连接失败"
+    if isinstance(exc,ValueError) and (str(exc).startswith("HTTP ") or str(exc) in
+        ("站点冷却","图片过大","图片无效或尺寸异常","返回网页或验证页")):
+        return str(exc)
+    if isinstance(exc,OSError):return "本地缓存写入失败"
+    return type(exc).__name__
+
 
 
 async def load(pkg,manual=False,known=None):
     pkg=pkg.strip().lower()
     p=path(pkg)
     async with locks[int(p.stem[:2],16)%64]:
-        if p.is_file() and get_settings().icon_cache_mb:
+        if get_settings().icon_cache_mb and await asyncio.to_thread(cached,p):
             try:
                 return await asyncio.to_thread(p.read_bytes)
             except OSError:
@@ -149,13 +190,20 @@ async def load(pkg,manual=False,known=None):
         if not urls:return
         reason="图片不可用"
         async with slots:
-            for url in urls[:2]:
+            attempts=0
+            for url in urls:
+                if blocked.get(urlsplit(url).hostname,0)>time.time():
+                    if not attempts:reason="站点冷却"
+                    continue
+                if attempts>=2:break
+                attempts+=1
                 try:
                     data=await fetch_image(url)
                     await asyncio.to_thread(store,p,data)
                     return data
                 except Exception as e:
-                    reason=str(e) if isinstance(e,ValueError) and str(e).startswith("HTTP ") else type(e).__name__
+                    reason=describe(e)
+                    if reason in ("HTTP 403","HTTP 429","返回网页或验证页"):break
             await asyncio.to_thread(remember,p,reason)
 
 
@@ -185,7 +233,84 @@ async def pending_image(item_id:int,request:Request):
     if not row or not row[0] or not row[1] or not allowed(row[1]):
         raise HTTPException(404)
     # Use the full, case-sensitive detail URL, never the title or a fake package.
-    key="@vision-"+hashlib.sha256(row[0].encode()).hexdigest()
+    key=pending_key(row[0])
     data=await load(key,known=[row[1]])
     if not data:raise HTTPException(404)
     return Response(data,media_type="image/png",headers={"Cache-Control":"private, no-cache","X-Content-Type-Options":"nosniff"})
+
+
+def pending_key(detail):
+    return "@vision-"+hashlib.sha256(detail.encode()).hexdigest()
+
+
+def catalog_key(row):
+    item_id,source,pkg,detail,url=row
+    pkg=(pkg or "").strip()
+    if hot.PKG.fullmatch(pkg):return pkg.lower()
+    if pkg.startswith("@") and source.startswith("apkvision_") and detail:
+        return pending_key(detail)
+    return ""
+
+
+def inspect_catalog():
+    rows=get_connection().execute("SELECT id,source,package_name,detail_url,icon_url FROM daily_updates").fetchall()
+    enabled=get_settings().icon_cache_mb
+    result=[]
+    seen={}
+    for row in rows:
+        key=catalog_key(row)
+        if key not in seen:
+            p=path(key)
+            error=failure(p)
+            if not key:reason="未识别包名或详情地址"
+            elif not enabled:reason="缓存已关闭"
+            elif cached(p):reason=""
+            elif error:
+                reason={"ValueError":"旧版错误，原因未细分","TimeoutError":"图片请求超时"}.get(error,error)+" · 冷却中"
+            elif p.is_file():reason="缓存损坏"
+            elif not row[4]:reason="无原图地址，待查同包名"
+            elif allowed(row[4]) and blocked.get(urlsplit(row[4]).hostname,0)>time.time():
+                reason="图片站点冷却"
+            else:reason="尚未缓存"
+            seen[key]=(reason,bool(key and enabled and reason and not error))
+        reason,fillable=seen[key]
+        result.append(dict(id=row[0],source=row[1],key=key,reason=reason,fillable=fillable))
+    return result
+
+
+def guard(request):
+    if (request.headers.get("host") not in ("127.0.0.1:8000","localhost:8000")
+        or request.headers.get("x-hot")!="1"
+        or request.headers.get("origin") not in (None,"http://127.0.0.1:8000","http://localhost:8000")):
+        raise HTTPException(403)
+
+
+@router.get("/api/icon-cache/status")
+def icon_status(request:Request):
+    guard(request)
+    return inspect_catalog()
+
+
+fill_lock=asyncio.Lock()
+
+
+def get_item(item_id):
+    return get_connection().execute("SELECT id,source,package_name,detail_url,icon_url FROM daily_updates WHERE id=?",(item_id,)).fetchone()
+
+
+@router.post("/api/icon-cache/fill/{item_id}")
+async def fill_item(item_id:int,request:Request):
+    guard(request)
+    if fill_lock.locked() or not get_settings().icon_cache_mb:
+        raise HTTPException(409,"补全任务执行中或缓存已关闭")
+    async with fill_lock:
+        row=await asyncio.to_thread(get_item,item_id)
+        key=catalog_key(row) if row else ""
+        if not key:return {"ok":False}
+        known=None
+        if key.startswith("@"):
+            known=[row[4]] if row[4] and allowed(row[4]) else []
+        p=path(key)
+        if not failure(p) and not await asyncio.to_thread(cached,p):
+            await load(key,known=known)
+        return {"ok":await asyncio.to_thread(cached,p)}
